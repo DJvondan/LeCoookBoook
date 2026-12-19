@@ -1,0 +1,17 @@
+# Use DNS names you control. Enable the production block when its backend is ready.
+cookbook-preview.example.com {
+	root * /srv/lecoookboook/preview
+	header Cache-Control no-store
+	header X-Robots-Tag "noindex, nofollow"
+	file_server
+}
+
+# Keep access logging disabled on API sites. Google sends its authorization
+# code in the callback query string.
+cookbook-api-preview.example.com {
+	reverse_proxy 127.0.0.1:8081
+}
+
+# cookbook-api.example.com {
+# 	reverse_proxy 127.0.0.1:8080
+# }
