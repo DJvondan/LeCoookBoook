@@ -41,6 +41,9 @@ function requireAdmin(actor) {
 
 function validId(id) { return typeof id === 'string' && id.isWellFormed() && id.trim() && !/[\x00-\x1f\x7f]/.test(id); }
 function isRecipe(recipe) { return object(recipe) && validId(recipe.id) && typeof recipe.title === 'string'; }
+function isPreparedComponent(value) {
+  return object(value) && validId(value.id) && value.id.length <= 512 && text(value.name) && Boolean(value.name.trim());
+}
 function hasJson(file) { return jsonTypes.has(file.mimeType) && (file.mimeType === jsonMime || /\.json$/i.test(file.name)); }
 function isAsset(file) { return Object.hasOwn(imageTypes, file.mimeType); }
 
@@ -84,6 +87,8 @@ function publicRecipe(recipe) {
   const steps = listEntries(recipe.steps).map(step => {
     const row = displayFields(step, ['action', 'stage', 'heat', 'section'], ['duration', 'duration_seconds']);
     if (textList(step.ingredient_ids)) row.ingredient_ids = step.ingredient_ids;
+    if (textList(step.prepared_ids)) row.prepared_ids = step.prepared_ids;
+    if (isPreparedComponent(step.produces)) row.produces = {id:step.produces.id, name:step.produces.name};
     return row;
   });
   const image_paths = Array.isArray(recipe.image_paths)
@@ -110,10 +115,20 @@ function safeRecipeFields(input) {
     check(ingredient, ['quantity'], value => text(value) || number(value), 'text or a number');
     check(ingredient, ['tags'], value => text(value) || textList(value), 'text or a list of names');
   }
+  const prepared = new Set();
   for (const step of input.steps ?? []) {
     check(step, ['action', 'stage', 'heat', 'section'], text, 'text');
     check(step, ['duration', 'duration_seconds'], number, 'a number');
     check(step, ['ingredient_ids'], textList, 'a list of ingredient IDs');
+    check(step, ['prepared_ids'], textList, 'a list of prepared component IDs');
+    if (step.prepared_ids?.some(id => !prepared.has(id))) {
+      throw badRecipe('A step can only use prepared components from earlier steps.');
+    }
+    if (step.produces != null) {
+      if (!isPreparedComponent(step.produces)) throw badRecipe('A prepared component needs an ID and a name.');
+      if (prepared.has(step.produces.id)) throw badRecipe('Each prepared component needs a unique ID.');
+      prepared.add(step.produces.id);
+    }
   }
 }
 
