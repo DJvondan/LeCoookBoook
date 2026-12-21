@@ -23,6 +23,7 @@ const AppsScriptDrive = (() => {
   const has = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
   const validId = id => text(id) && Boolean(id.trim()) && !/[\x00-\x1f\x7f]/.test(id) && id.length <= 512;
   const isRecipe = value => object(value) && validId(value.id) && text(value.title);
+  const isPreparedComponent = value => object(value) && validId(value.id) && text(value.name) && Boolean(value.name.trim());
   const externalPhoto = path => !/[\\\x00-\x1f\x7f]/.test(path) && /^https?:\/\/[^\s/@:]+(?::\d+)?(?:[/?#][^\s]*)?$/i.test(path);
   const slug = value => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 100) || "recipe";
 
@@ -198,12 +199,26 @@ const AppsScriptDrive = (() => {
       if (strict && !row.name?.trim()) throw invalid("Give each ingredient a name.");
       return row;
     }, strict);
-    if (!strict || input.steps !== undefined) fields.steps = rows(input.steps, step => {
-      const row = select(step, stepText, stepNumbers, [], strict);
-      if (textList(step.ingredient_ids)) row.ingredient_ids = step.ingredient_ids;
-      else if (strict && step.ingredient_ids != null) throw invalid("Step ingredient links must be ingredient IDs.");
-      return row;
-    }, strict);
+    if (!strict || input.steps !== undefined) {
+      const prepared = new Set();
+      fields.steps = rows(input.steps, step => {
+        const row = select(step, stepText, stepNumbers, [], strict);
+        if (textList(step.ingredient_ids)) row.ingredient_ids = step.ingredient_ids;
+        else if (strict && step.ingredient_ids != null) throw invalid("Step ingredient links must be ingredient IDs.");
+        if (textList(step.prepared_ids)) {
+          if (strict && step.prepared_ids.some(id => !prepared.has(id))) {
+            throw invalid("A step can only use prepared components from earlier steps.");
+          }
+          row.prepared_ids = step.prepared_ids;
+        } else if (strict && step.prepared_ids != null) throw invalid("Prepared component links must be prepared component IDs.");
+        if (isPreparedComponent(step.produces)) {
+          if (strict && prepared.has(step.produces.id)) throw invalid("Each prepared component needs a unique ID.");
+          prepared.add(step.produces.id);
+          row.produces = {id:step.produces.id, name:step.produces.name};
+        } else if (strict && step.produces != null) throw invalid("A prepared component needs an ID and a name.");
+        return row;
+      }, strict);
+    }
     return fields;
   }
 

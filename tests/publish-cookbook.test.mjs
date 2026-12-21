@@ -9,7 +9,14 @@ const scriptURL = 'https://script.google.com/macros/s/test-script/exec';
 const publicURL = 'https://example.github.io/cookbook/';
 const exportKey = 'a'.repeat(43);
 const key = 'b'.repeat(43);
-const recipe = {id:'stew', title:'Tomato stew', canModify:false, image_paths:['stew.png', 'https://example.test/other.jpg', 'missing.png']};
+const recipe = {
+  id:'stew', title:'Tomato stew', canModify:false,
+  steps:[
+    {action:'Mix the sauce', produces:{id:'sauce', name:'Tomato sauce'}},
+    {action:'Add the sauce', prepared_ids:['sauce']}
+  ],
+  image_paths:['stew.png', 'https://example.test/other.jpg', 'missing.png']
+};
 const catalog = {recipes:[recipe], settings:{categories:['Dinner']}, assets:[{key, recipeId:'stew', name:'stew.png', mimeType:'image/png'}]};
 const photo = Buffer.from('public recipe photo');
 

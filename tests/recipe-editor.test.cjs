@@ -75,16 +75,18 @@ function stepRow(step) {
     ".step-duration-minutes":node(Math.floor(duration/60)),
     ".step-duration-seconds":node(duration%60),
     ".step-ingredients":node(),
+    ".step-prepares":node(step.produces?.name),
     ".step-disclosure-summary":node(),
     ".step-summary-action":node(),
     ".step-section":node(typeof step.section==="string"?step.section.trim().replace(/\s+/g," "):"")
   };
   fields[".step-ingredients"].dataset.ids=(step.ingredient_ids||[]).join(",");
+  fields[".step-ingredients"].dataset.preparedIds=JSON.stringify(step.prepared_ids||[]);
   const row=node("",fields);
   row.open=false;
   row.dataset.stage=step.stage||"";
   row.matches=selector=>selector===".step-row";
-  for(const field of [".step-action",".step-section"]) {
+  for(const field of [".step-action",".step-section",".step-prepares"]) {
     fields[field].matches=selector=>selector.split(",").includes(field);
     fields[field].closest=selector=>row.matches(selector)?row:null;
   }
@@ -156,7 +158,9 @@ function editor(recipe,config={},options={}) {
   });
   const form=node("",selectors);
   form.closest=()=>page;
-  form.reportValidity=()=>!fields["pot-count"].validationMessage&&!steps.some(({fields})=>fields[".step-duration-seconds"].validationMessage);
+  form.reportValidity=()=>!fields["pot-count"].validationMessage&&!steps.some(({fields})=>
+    fields[".step-duration-seconds"].validationMessage||fields[".step-action"].validationMessage
+  );
   const modalRoot=node();
   let modal,modalOptions,modalMarkup="";
   Object.defineProperty(modalRoot,"innerHTML",{
@@ -206,9 +210,10 @@ function editor(recipe,config={},options={}) {
     moveIngredient:(index,key)=>ingredientManager.fire("keydown",{target:ingredients[index].fields["[data-ingredient-drag]"],key}),
     removeRow:(item)=>form.fire("click",{target:item.fields["[data-remove-row]"]}),
     openStepPicker:index=>stepBuilder.fire("click",{target:{closest:()=>steps[index].fields[".step-ingredients"]}}),
-    async chooseIngredient(id) {
+    async chooseIngredient(id,{prepared=false}={}) {
       const option=node();
       option.dataset.id=id;
+      if(prepared) option.dataset.prepared="";
       option.closest=selector=>selector===".ingredient-option"?option:null;
       option.classList={toggle(){}};
       await modalOptions.fire("click",{target:option});
@@ -658,6 +663,50 @@ test("step picker uses live recipe ingredients with custom IDs and pins selected
   assert.equal(session.saved[0].ingredients[1].id,"sugar");
   assert.deepEqual(session.saved[0].steps[0].ingredient_ids,["custom-oil","sugar"]);
   assert.equal(session.steps[0].fields[".step-ingredients"].textContent,"Oil, Brown sugar");
+});
+
+test("step editor saves, renames, and removes prepared components independently of ingredients",async()=>{
+  const original=recipe({
+    ingredients:[{id:"lemon",name:"Lemon",quantity:"1"},{id:"oil",name:"Olive oil",quantity:"2 tbsp"}],
+    steps:[
+      {action:"Whisk the lemon juice and oil.",ingredient_ids:["lemon","oil"]},
+      {action:"Pour the dressing over the rice.",ingredient_ids:[]}
+    ]
+  });
+  const session=editor(original);
+  const prepares=session.steps[0].fields[".step-prepares"];
+  prepares.value="  Lemon   dressing ";
+  await session.form.fire("input",{target:prepares});
+  await session.openStepPicker(0);
+  assert.doesNotMatch(session.modalMarkup,/Lemon dressing/);
+  await session.openStepPicker(1);
+  assert.match(session.modalMarkup,/Prepared in earlier steps/);
+  assert.match(session.modalMarkup,/data-id="prepared-1" data-prepared aria-pressed="false">Lemon dressing \(step 1\)/);
+  const choice=await session.chooseIngredient("prepared-1",{prepared:true});
+  assert.equal(choice.getAttribute("aria-pressed"),"true");
+  assert.equal(session.steps[1].fields[".step-ingredients"].textContent,"Lemon dressing");
+  await session.form.fire("submit");
+  assert.deepEqual(session.saved[0].ingredients,original.ingredients);
+  assert.deepEqual(session.saved[0].steps[0].produces,{id:"prepared-1",name:"Lemon dressing"});
+  assert.deepEqual(session.saved[0].steps[0].ingredient_ids,["lemon","oil"]);
+  assert.deepEqual(session.saved[0].steps[1].ingredient_ids,[]);
+  assert.deepEqual(session.saved[0].steps[1].prepared_ids,["prepared-1"]);
+
+  const reopened=editor(session.saved[0]);
+  const renamed=reopened.steps[0].fields[".step-prepares"];
+  renamed.value="Citrus dressing";
+  await reopened.form.fire("input",{target:renamed});
+  assert.equal(reopened.steps[1].fields[".step-ingredients"].textContent,"Citrus dressing");
+  await reopened.form.fire("submit");
+  assert.deepEqual(reopened.saved[0].steps[0].produces,{id:"prepared-1",name:"Citrus dressing"});
+  assert.deepEqual(reopened.saved[0].steps[1].prepared_ids,["prepared-1"]);
+
+  await reopened.removeRow(reopened.steps[0]);
+  assert.match(reopened.confirmationMessages.at(-1),/lose their links to Citrus dressing/);
+  await reopened.form.fire("submit");
+  assert.equal(reopened.saved[1].steps.length,1);
+  assert.equal(Object.hasOwn(reopened.saved[1].steps[0],"prepared_ids"),false);
+  assert.equal(reopened.steps[0].fields[".step-ingredients"].textContent,"Choose ingredients");
 });
 
 test("new colliding IDs reserve explicit and unique legacy IDs while unnamed slugs receive safe identities",async()=>{

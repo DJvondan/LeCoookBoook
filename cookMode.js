@@ -3,7 +3,7 @@ const CookMode = (() => {
   function open(recipe,onExit) {
     close();
     const steps=Array.isArray(recipe.steps)?recipe.steps.filter(Boolean):[];
-    const session={recipe,steps,index:0,prepared:new Set(),onExit,wakeLock:null,wakeRequest:null,wakeRelease:null,wakeStatus:wakeLockSupported()?"off":"unavailable",fullscreen:false,audioContext:null,alarmSource:null,alarm:false};
+    const session={recipe,steps,components:Forms.preparedComponents(steps),index:0,prepared:new Set(),onExit,wakeLock:null,wakeRequest:null,wakeRelease:null,wakeStatus:wakeLockSupported()?"off":"unavailable",fullscreen:false,audioContext:null,alarmSource:null,alarm:false};
     state=session;
     remaining=0;
     render();
@@ -142,25 +142,31 @@ const CookMode = (() => {
     const system=RecipeUnits.recipeSystem(state.recipe);
     const scale=RecipeUnits.servingScale(state.recipe);
     return `<section class="step-ingredient-panel" aria-label="Ingredients for this step" tabindex="0">
-      <ul class="step-ingredient-list" role="list">${ingredients.map(({name,ingredient})=>{
+      <ul class="step-ingredient-list" role="list">${ingredients.map(({name,ingredient,stepNumber})=>{
         const quantity=ingredient?RecipeUnits.formatRecipeQuantity(ingredient.quantity,system,scale,ingredient):"";
         const prep=ingredientPrepNote(ingredient);
-        return `<li><span>${Forms.escapeHtml(name)}</span>${quantity?`<strong class="step-ingredient-quantity">${Forms.escapeHtml(quantity)}</strong>`:""}${prep?`<small class="step-ingredient-prep">${Forms.highlightRecipeText(prep)}</small>`:""}</li>`;
+        const note=stepNumber?`Prepared in step ${stepNumber} of the recipe`:Forms.highlightRecipeText(prep);
+        return `<li><span>${Forms.escapeHtml(name)}</span>${quantity?`<strong class="step-ingredient-quantity">${Forms.escapeHtml(quantity)}</strong>`:""}${note?`<small class="step-ingredient-prep">${note}</small>`:""}</li>`;
       }).join("")}</ul></section>`;
   }
-  function instruction(step,ingredients) {
+  function instruction(step,ingredients,output) {
     const stage=Forms.stepStageLabel(step.stage);
     const title=Forms.stepInstruction(step,ingredients);
     const recipeIngredients=Array.isArray(state.recipe.ingredients)?state.recipe.ingredients:[];
-    const mentions=[...recipeIngredients,...ingredients.filter(({ingredient})=>!ingredient)];
+    const mentions=[...recipeIngredients,...ingredients.filter(({ingredient})=>!ingredient),...(output?[output]:[])];
     const section=Forms.sectionName(step.section);
-    return `<section class="step-card">${section?`<p class="cook-section-title">${Forms.escapeHtml(section)}</p>`:""}${stage?`<p class="eyebrow">${Forms.escapeHtml(stage)}</p>`:""}<h2 class="cook-step-instruction" id="cook-step-heading" tabindex="-1">${Forms.highlightIngredients(title,mentions)}</h2></section>`;
+    const makes=output?`<p class="step-component-note">Makes <strong>${Forms.escapeHtml(output.name)}</strong></p>`:"";
+    return `<section class="step-card">${section?`<p class="cook-section-title">${Forms.escapeHtml(section)}</p>`:""}${stage?`<p class="eyebrow">${Forms.escapeHtml(stage)}</p>`:""}<h2 class="cook-step-instruction" id="cook-step-heading" tabindex="-1">${Forms.highlightIngredients(title,mentions)}</h2>${makes}</section>`;
   }
   function render() {
     const prep=state.index===0;
     const timed=stepDuration()>0;
     const step=state.steps[state.index-1];
-    const ingredients=prep?[]:Forms.stepIngredients(step,state.recipe.ingredients);
+    const ingredients=prep?[]:[
+      ...Forms.stepIngredients(step,state.recipe.ingredients),
+      ...Forms.stepPreparedInputs(step,state.components,state.index-1)
+    ];
+    const output=prep?undefined:Forms.stepOutput(step,state.components,state.index-1);
     const count=state.steps.length+1;
     document.getElementById("app").insertAdjacentHTML("beforeend",`
       <div class="cooking-overlay" id="cooking-overlay" role="dialog" aria-modal="true" aria-label="Cooking mode">
@@ -169,7 +175,7 @@ const CookMode = (() => {
           <button type="button" class="screen-awake-toggle" id="screen-toggle" aria-pressed="false"><span aria-hidden="true">☀</span><span id="screen-status" aria-live="polite">Screen awake: Off</span></button>
         </header>
         <div class="cooking-body${prep?" prep-step":""}">
-          ${prep?prepChecklist():instruction(step,ingredients)}
+          ${prep?prepChecklist():instruction(step,ingredients,output)}
           ${timed?`<section class="timer-zone" aria-label="Cooking timer">
             <button type="button" class="timer-circle" id="timer-toggle" aria-label="Start timer" aria-describedby="timer-text" aria-pressed="false"><span id="timer-text">${format(remaining)}</span><span class="timer-action" id="timer-action">Start</span></button>
             <div class="timer-controls">

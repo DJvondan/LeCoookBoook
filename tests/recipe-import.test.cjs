@@ -287,6 +287,21 @@ test("the prompt example keeps counts, metric package sizes and practical spoon 
   for(const ingredient of example.ingredients) assert.doesNotMatch(ingredient.quantity,/\b(?:cups?|oz|lb)\b/i);
 });
 
+test("the prompt models reusable components without adding them to the ingredient list",()=>{
+  const {api,parse}=importer();
+  const prompt=api.getPrompt();
+  assert.match(prompt,/add its ID to prepared_ids/);
+  assert.match(prompt,/Do not repeat the component's ingredients unless the step adds more of them separately/);
+  const example=JSON.parse(/Example:\s*\n\x60{3}json\n([\s\S]*?)\n\x60{3}/.exec(prompt)[1]);
+  const result=parse(example);
+  const maker=result.steps.find(step=>step.produces);
+  assert.deepEqual(Array.from(maker.ingredient_ids),["olive-oil","onion","chickpeas"]);
+  assert.equal(result.ingredients.some(ingredient=>ingredient.id===maker.produces.id),false);
+  const consumers=result.steps.filter(step=>step.prepared_ids?.includes(maker.produces.id));
+  assert.equal(consumers.length,2);
+  assert.ok(consumers.every(step=>step.ingredient_ids.every(id=>!maker.ingredient_ids.includes(id))));
+});
+
 test("source cup, spoon and weight quantities remain importable without invented conversions",()=>{
   const {parse}=importer();
   const result=parse(recipe({ingredients:[
@@ -334,6 +349,37 @@ test("sectioned imports retain source order, component amounts and explicit ingr
   assert.deepEqual(Array.from(result.steps,item=>item.section),["Day before","Day before","Cooking","Cooking"]);
   assert.deepEqual(Array.from(result.steps.at(-1).ingredient_ids),["oil-topping"]);
   assert.equal(JSON.stringify(original),before);
+});
+
+test("prepared component links survive legacy and current imports across sections",()=>{
+  const {parse}=importer();
+  for(const schema_version of [3,4]) {
+    const timing=schema_version===4?{duration_seconds:0}:{heat:"none",duration:0};
+    const result=parse(recipe({schema_version,steps:[
+      {section:"Sauce",action:"Make the mushroom sauce.",ingredient_ids:["mushrooms"],produces:{id:"mushroom-sauce",name:"  Mushroom   sauce  "},prepared_ids:[],...timing},
+      {section:"Assembly",action:"Add the mushroom sauce.",ingredient_ids:[],prepared_ids:["mushroom-sauce","mushroom-sauce"],...timing}
+    ]}));
+    assert.equal(result.schema_version,schema_version);
+    assert.equal(result.ingredients.length,1);
+    assert.deepEqual({...result.steps[0].produces},{id:"mushroom-sauce",name:"Mushroom sauce"});
+    assert.equal(Object.hasOwn(result.steps[0],"prepared_ids"),false);
+    assert.deepEqual(Array.from(result.steps[1].ingredient_ids),[]);
+    assert.deepEqual(Array.from(result.steps[1].prepared_ids),["mushroom-sauce"]);
+  }
+});
+
+test("prepared component links require the right namespace and an earlier unique producer",()=>{
+  const {parse}=importer();
+  const make={action:"Make the mushroom sauce.",ingredient_ids:["mushrooms"],produces:{id:"sauce",name:"Mushroom sauce"},duration_seconds:0};
+  const use={action:"Add the mushroom sauce.",ingredient_ids:[],prepared_ids:["sauce"],duration_seconds:0};
+  const parseSteps=(...steps)=>parse(recipe({schema_version:4,steps}));
+  assert.throws(()=>parseSteps(use,make),/Step 1 prepared_ids.*earlier steps/);
+  assert.throws(()=>parseSteps({...make,prepared_ids:["sauce"]}),/Step 1 prepared_ids.*earlier steps/);
+  assert.throws(()=>parseSteps(make,{...use,prepared_ids:["mushrooms"]}),/Step 2 prepared_ids.*earlier steps/);
+  assert.throws(()=>parseSteps(make,{...use,ingredient_ids:["sauce"]}),/Step 2 ingredient_ids.*IDs from ingredients/);
+  assert.throws(()=>parseSteps(make,make),/Step 2 produces needs a unique id/);
+  assert.throws(()=>parseSteps({...make,produces:{...make.produces,name:"  "}}),/Step 1 produces name must be a nonempty string/);
+  assert.throws(()=>parseSteps(make,{...use,prepared_ids:"sauce"}),/Step 2 prepared_ids must be an array/);
 });
 
 test("stage order restarts only for a different normalized contiguous section and never reorders steps",()=>{

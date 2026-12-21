@@ -203,6 +203,44 @@ test("recipe instructions highlight ingredient tags and permanent names but link
   assert.deepEqual(plain(ingredientSteps.get(chillies)),[1]);
 });
 
+test("recipe details show where a component is made and used without linking its raw inputs to the later step",()=>{
+  const lemon={id:"lemon",name:"Lemon juice",quantity:"2 tbsp",tags:["lemon"]};
+  const soy={id:"soy",name:"Soy sauce",quantity:"1 tbsp"};
+  const rice={id:"rice",name:"Rice",quantity:"200 g"};
+  const original=recipe("dressed-rice",{ingredients:[lemon,soy,rice],steps:[
+    {
+      section:"Prep",
+      action:"Whisk the lemon juice and soy sauce to make Lemon & Soy Dressing. Set aside a bowl for the crispy topping.",
+      ingredient_ids:["lemon","soy"],
+      produces:{id:"dressing",name:"Lemon & Soy Dressing"},
+      prepared_ids:["topping"]
+    },
+    {
+      section:"Assembly",
+      action:"Pour the Lemon & Soy Dressing over the rice.",
+      ingredient_ids:["rice"],
+      prepared_ids:["dressing"]
+    },
+    {section:"Assembly",action:"Make the crispy topping.",produces:{id:"topping",name:"Crispy topping"}}
+  ]});
+  const page=dashboard([original]);
+  const html=page.detail(original.id);
+  const visibleText=html.replace(/<[^>]*>/g,"").replace(/\s+/g," ");
+  assert.match(visibleText,/Makes Lemon &amp; Soy Dressing/);
+  assert.match(visibleText,/Uses Lemon &amp; Soy Dressing from step 1/);
+  assert.doesNotMatch(visibleText,/Uses Crispy topping/);
+  assert.equal([...html.matchAll(/class="cook-ingredient-mention">Lemon &amp; Soy Dressing<\/span>/g)].length,2);
+  assert.match(html,/Set aside a bowl for the crispy topping\./);
+
+  const {ingredientSteps}=page.api.detailSteps(original);
+  assert.deepEqual([...ingredientSteps.keys()],[lemon,soy,rice]);
+  assert.deepEqual(plain(ingredientSteps.get(lemon)),[1]);
+  assert.deepEqual(plain(ingredientSteps.get(soy)),[1]);
+  assert.deepEqual(plain(ingredientSteps.get(rice)),[2]);
+  const rows=page.api.ingredientRows(original,"original",1,ingredientSteps);
+  assert.doesNotMatch(rows,/Lemon &amp; Soy Dressing|Crispy topping/);
+});
+
 test("recipe details highlight Celsius temperatures and times throughout instructions and prep notes",()=>{
   const {api}=dashboard();
   const original=recipe("oven",{advance_prep:true,advance_prep_note:"Chill for 2 hours below 4°C.",
