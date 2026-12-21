@@ -189,12 +189,12 @@ test("invites require a matching verified email and bind membership to the Googl
   assert.throws(()=>api.contributors(invitee.actor,config),{reason:"contributorRequired"});
 
   const invite = api.invite(adminIdentity,"  PERSON@OTHER.EXAMPLE ",config);
-  assert.equal(invite.email,"person@other.example");
+  assert.equal(Object.hasOwn(invite,"email"),false);
   assert.match(invite.invitation,/^[\w-]{43}$/);
   assert.equal(properties.has(invite.invitation),false);
   assert.equal([...properties.values()].some(value=>value.includes(invite.invitation)),false);
   assert.deepEqual(copy(api.contributors(admin.actor,config).invitations),[
-    {id:invite.id,email:invite.email,expiresAt:invite.expiresAt}
+    {id:invite.id,emailHint:"pe•••n@o•••.example",expiresAt:invite.expiresAt}
   ]);
   assert.throws(()=>api.accept(api.identity(wrong.token,config),invite.invitation,config),{reason:"inviteEmailMismatch"});
   assert.equal(api.accept(inviteeIdentity,invite.invitation,config).actor.role,"writer");
@@ -203,11 +203,42 @@ test("invites require a matching verified email and bind membership to the Googl
   resetCache();
   assert.equal(boot().authenticate(invitee.token,config).role,"writer");
   assert.equal(signIn({sub:"invited-account",email:"updated@gmail.com"}).actor.role,"writer");
-  assert.equal(signIn({sub:"unapproved-subject",email:invite.email}).actor.role,"reader");
+  assert.equal(signIn({sub:"unapproved-subject",email:invitee.actor.email}).actor.role,"reader");
   const list = copy(api.contributors(api.authenticate(invitee.token,config),config));
-  assert.equal(list.contributors.find(member=>member.email===invite.email).role,"writer");
+  assert.equal(list.contributors.find(member=>member.emailHint==="pe•••n@o•••.example").role,"writer");
   assert.equal(list.canRemove,false);
   assert.deepEqual(list.invitations,[]);
+});
+
+test("contributor rosters only include masked addresses for members and visible invitations",()=>{
+  const {api,signIn}=fixture();
+  const admin = signIn({sub:"bootstrap",email:"admin@gmail.com"});
+  const person = signIn({sub:"approved",email:"amber@family.example"});
+  const adminIdentity = api.identity(admin.token,config);
+  const sponsor = api.identity(person.token,config);
+  const membership = api.invite(adminIdentity,person.actor.email,config);
+  const {actor:contributor} = api.accept(sponsor,membership.invitation,config);
+  const shortInvite = api.invite(sponsor,"a@q.example",config);
+  const adminInvite = api.invite(adminIdentity,"xy@family.example",config);
+  const adminRoster = copy(api.contributors(admin.actor,config));
+  const writerRoster = copy(api.contributors(contributor,config));
+
+  assert.deepEqual(writerRoster.contributors,adminRoster.contributors);
+  assert.deepEqual(adminRoster.contributors.find(entry=>entry.emailHint==="ad•••n@g•••.com"),{
+    emailHint:"ad•••n@g•••.com",role:"admin"
+  });
+  assert.ok(adminRoster.contributors.some(entry=>entry.emailHint==="am•••r@f•••.example" && entry.role==="writer"));
+  const expectedShortInvite = {id:shortInvite.id,emailHint:"•••@•••.example",expiresAt:shortInvite.expiresAt};
+  assert.deepEqual(writerRoster.invitations,[expectedShortInvite]);
+  assert.deepEqual(adminRoster.invitations,[
+    expectedShortInvite,{id:adminInvite.id,emailHint:"x•••@f•••.example",expiresAt:adminInvite.expiresAt}
+  ]);
+  for (const roster of [adminRoster,writerRoster]) {
+    assert.ok([...roster.contributors,...roster.invitations].every(entry=>!Object.hasOwn(entry,"email")));
+    for (const email of [...config.adminEmails,person.actor.email,"a@q.example","xy@family.example"]) {
+      assert.equal(JSON.stringify(roster).includes(email),false);
+    }
+  }
 });
 
 test("approved contributors can sponsor an invite, and revocation immediately ends writer rights and outstanding invites",()=>{
@@ -220,7 +251,7 @@ test("approved contributors can sponsor an invite, and revocation immediately en
   const invite = api.invite(adminIdentity,person.actor.email,config);
   api.accept(sponsor,invite.invitation,config);
   const pending = api.invite(sponsor,third.actor.email,config);
-  const member = api.contributors(admin.actor,config).contributors.find(entry=>entry.email===person.actor.email);
+  const member = api.contributors(admin.actor,config).contributors.find(entry=>entry.role==="writer");
   assert.throws(()=>api.remove(sponsor,member.id,config),{reason:"cookbookAdminRequired"});
   assert.deepEqual(copy(api.remove(adminIdentity,member.id,config)),{removed:true});
   assert.equal(api.authenticate(person.token,config).role,"reader");

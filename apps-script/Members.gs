@@ -19,6 +19,24 @@ function cookbookMembershipEmail_(value) {
   return email.length <= 254 && /^[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+$/.test(email) ? email : "";
 }
 
+function cookbookContributorEmailHint_(value) {
+  const email = cookbookMembershipEmail_(value);
+  if (!email) return "Email hidden";
+  const [local, domain] = email.split("@");
+  const localCharacters = Array.from(local);
+  let localHint = "•••";
+  if (localCharacters.length >= 5) {
+    localHint = `${localCharacters.slice(0, 2).join("")}•••${localCharacters[localCharacters.length - 1]}`;
+  } else if (localCharacters.length >= 2) {
+    localHint = `${localCharacters[0]}•••`;
+  }
+  const suffixStart = domain.lastIndexOf(".");
+  const domainCharacters = Array.from(suffixStart > 0 ? domain.slice(0, suffixStart) : domain);
+  const suffix = suffixStart > 0 ? domain.slice(suffixStart) : "";
+  const domainPrefix = domainCharacters.length > 1 ? domainCharacters[0] : "";
+  return `${localHint}@${domainPrefix}•••${suffix}`;
+}
+
 function cookbookMembershipForSubject_(subject) {
   const key = cookbookMemberPrefix + cookbookMemberId_(subject);
   const record = cookbookMembershipRecord_(PropertiesService.getScriptProperties().getProperty(key));
@@ -65,21 +83,21 @@ function cookbookRequireMembershipAdmin_(identity, config) {
 function cookbookContributors_(actor, config) {
   cookbookRequireContributor_(actor);
   const {members, invitations} = cookbookMemberState_(PropertiesService.getScriptProperties());
-  const contributors = members.map(({id, sub, email, authoritative, joinedAt}) => ({
-    id, email, joinedAt, role:cookbookIsAdmin_({sub, email, authoritative}, config) ? "admin" : "writer"
-  }));
   const adminEmails = new Set(config.adminEmails.map(cookbookMembershipEmail_).filter(Boolean));
   if (actor.role === "admin") adminEmails.add(actor.email);
+  const contributors = members.map(({id, sub, email, authoritative, joinedAt}) => {
+    const role = cookbookIsAdmin_({sub, email, authoritative}, config) ? "admin" : "writer";
+    if (role === "admin") adminEmails.delete(email);
+    return {id, emailHint:cookbookContributorEmailHint_(email), joinedAt, role};
+  });
   for (const email of adminEmails) {
-    if (!contributors.some(member => member.email === email && member.role === "admin")) {
-      contributors.push({id:cookbookAuthChallenge_(`admin:${email}`), email, role:"admin"});
-    }
+    contributors.push({emailHint:cookbookContributorEmailHint_(email), role:"admin"});
   }
-  contributors.sort((left, right) => left.email.localeCompare(right.email));
+  contributors.sort((left, right) => left.emailHint.localeCompare(right.emailHint));
   return {
     contributors,
     invitations:invitations.filter(invite => actor.role === "admin" || invite.sponsor.sub === actor.sub)
-      .map(({id, email, expiresAt}) => ({id, email, expiresAt})),
+      .map(({id, email, expiresAt}) => ({id, emailHint:cookbookContributorEmailHint_(email), expiresAt})),
     canRemove:actor.role === "admin"
   };
 }
@@ -111,7 +129,7 @@ function cookbookInviteContributor_(identity, value, config) {
     properties.setProperty(cookbookInvitePrefix + id, JSON.stringify({
       email, expiresAt, sponsor:{sub, email:sponsorEmail, authoritative}
     }));
-    return {id, email, expiresAt, invitation};
+    return {id, expiresAt, invitation};
   });
 }
 

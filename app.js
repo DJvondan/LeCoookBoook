@@ -1310,21 +1310,38 @@ const App = (() => {
       defaultServings:RecipeUnits.servingCount(settings.defaultServings)
     };
   }
+  function legacyContributorEmailHint(email) {
+    // Older Apps Script deployments return the address instead of the hint.
+    const address=typeof email==="string"&&email.trim().toLowerCase().match(/^([^@\s]+)@([^@\s]+)$/);
+    if(!address) return "Email hidden";
+    const local=Array.from(address[1]);
+    const domain=address[2];
+    const dot=domain.lastIndexOf(".");
+    const domainName=Array.from(dot>0?domain.slice(0,dot):domain);
+    const suffix=dot>0?domain.slice(dot):"";
+    const localHint=local.length>=5?`${local.slice(0,2).join("")}•••${local.at(-1)}`:local.length>1?`${local[0]}•••`:"•••";
+    return `${localHint}@${domainName.length>1?domainName[0]:""}•••${suffix}`;
+  }
   function renderContributorSettings() {
     if(!appsScriptDrive()||!driveConnected||appsScriptReader()) return "";
     return `<section class="card settings-card contributor-settings" id="contributor-settings" aria-labelledby="contributor-settings-heading">
       <h2 id="contributor-settings-heading">Contributors</h2>
-      <div id="contributor-list"></div>
-      <form id="invite-contributor-form">
-        <div class="field"><label for="invite-email">Email address to invite</label><input id="invite-email" class="input" type="email" autocomplete="off" required maxlength="254"></div>
-        <button type="submit" class="button button-primary">Create invitation</button>
-      </form>
-      <div id="invite-result" hidden>
-        <p>Share this link privately with the person you invited.</p>
-        <div class="field"><label for="invite-link">Invitation link</label><input id="invite-link" class="input" type="text" readonly autocomplete="off"></div>
-        <button type="button" class="button button-ghost" id="copy-invite-link">Copy invitation link</button>
+      <div class="contributors-layout">
+        <div id="contributor-list"></div>
+        <section class="contributor-invite" aria-labelledby="invite-contributor-heading">
+          <h3 id="invite-contributor-heading">Invite a contributor</h3>
+          <form id="invite-contributor-form">
+            <div class="field"><label for="invite-email">Google account email</label><input id="invite-email" class="input" type="email" autocomplete="off" required maxlength="254"></div>
+            <button type="submit" class="button button-primary">Create invitation</button>
+          </form>
+          <div class="contributor-invite-result" id="invite-result" hidden>
+            <p class="small">Share this link privately with the person you invited.</p>
+            <div class="field"><label for="invite-link">Invitation link</label><input id="invite-link" class="input" type="text" readonly autocomplete="off"></div>
+            <button type="button" class="button button-ghost" id="copy-invite-link">Copy invitation link</button>
+          </div>
+        </section>
       </div>
-      <p id="contributor-status" role="status" aria-live="polite"></p>
+      <p class="contributor-status small" id="contributor-status" role="status" aria-live="polite"></p>
     </section>`;
   }
   function bindContributorSettings() {
@@ -1339,10 +1356,20 @@ const App = (() => {
     const link=document.getElementById("invite-link");
     let busy=false, createdInviteId;
     function draw({contributors,invitations,canRemove}) {
-      const rows=(entries,pending)=>entries.map(entry=>`<li><span>${Forms.escapeHtml(entry.email)}${pending?"":entry.role==="admin"?" · Administrator":" · Contributor"}</span>
-        ${pending&&Number.isFinite(entry.expiresAt)?` <small>Expires ${Forms.escapeHtml(new Date(entry.expiresAt).toLocaleDateString())}</small>`:""}
-        ${canRemove&&(pending||entry.role!=="admin")?`<button type="button" class="button button-ghost" data-remove-contributor="${Forms.escapeHtml(entry.id)}" data-pending="${pending}">${pending?"Cancel invitation":"Remove"}</button>`:""}</li>`).join("");
-      list.innerHTML=`<ul>${rows(contributors,false)}</ul>${invitations.length?`<h3>Pending invitations</h3><ul>${rows(invitations,true)}</ul>`:""}`;
+      const roster=(entries,pending)=>`<ul class="contributor-roster" role="list">${entries.map(entry=>{
+        const hint=Forms.escapeHtml(entry.emailHint||legacyContributorEmailHint(entry.email));
+        const meta=pending
+          ? Number.isFinite(entry.expiresAt)?`Expires ${Forms.escapeHtml(new Date(entry.expiresAt).toLocaleDateString())}`:""
+          : entry.role==="admin"?"Administrator":"Contributor";
+        const action=pending?"Cancel invitation":"Remove";
+        const actionLabel=pending?`Cancel invitation for ${hint}`:`Remove contributor ${hint}`;
+        return `<li class="contributor-entry">
+          <div><span class="contributor-email">${hint}</span>${meta?`<small class="contributor-meta">${meta}</small>`:""}</div>
+          ${canRemove&&(pending||entry.role!=="admin")?`<button type="button" class="button button-ghost" aria-label="${actionLabel}" data-remove-contributor="${Forms.escapeHtml(entry.id)}" data-pending="${pending}">${action}</button>`:""}
+        </li>`;
+      }).join("")}</ul>`;
+      list.innerHTML=`${contributors.length?roster(contributors,false):'<p class="small">No contributors to show.</p>'}
+        ${invitations.length?`<h3>Pending invitations</h3>${roster(invitations,true)}`:""}`;
     }
     async function refresh() {
       const entries=await CookbookConnection.contributorRequest("contributors",authorization);
@@ -1391,7 +1418,7 @@ const App = (() => {
       const button=event.target.closest("[data-remove-contributor]");
       if(!button||busy) return;
       const pending=button.dataset.pending==="true";
-      const name=button.parentElement.querySelector("span").textContent;
+      const name=button.closest(".contributor-entry").querySelector(".contributor-email").textContent;
       if(!confirm(pending?`Cancel the invitation for ${name}?`:`Remove contributor access for ${name}?`)) return;
       void run(pending?"Canceling invitation…":"Removing contributor…",async()=>{
         const id=button.dataset.removeContributor;
@@ -1419,27 +1446,33 @@ const App = (() => {
         ${cookbook?renderCookbookSettings(cookbook):""}
         <section class="card settings-card" aria-labelledby="personal-settings-heading">
           <h2 id="personal-settings-heading">Your preferences</h2>
-          <div class="field"><label for="theme">Color mode</label><select id="theme" class="input">${[["system","System"],["light","Light"],["dark","Dark"]].map(([value,label])=>`<option value="${value}" ${settings.theme===value?"selected":""}>${label}</option>`).join("")}</select></div>
-          <section class="background-settings" aria-labelledby="background-settings-heading">
-            <div class="settings-section-heading"><h3 id="background-settings-heading">Background</h3><button type="button" class="button button-ghost" id="reset-background" aria-label="Reset background">Reset</button></div>
-            <div class="background-picker" role="radiogroup" aria-labelledby="background-settings-heading">${backgrounds.map(({file,label})=>`<label class="background-option"><input type="radio" name="background-file" value="${file}" ${selectedBackgroundFile(settings)===file?"checked":""}><img src="backgrounds/${file}" alt="" loading="lazy" width="240" height="104"><span>${label}</span><svg class="background-selected" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></label>`).join("")}</div>
-            <div class="field"><div class="background-range-label"><label for="background-opacity">Visibility</label><output id="background-opacity-value" for="background-opacity">${background.opacity}%</output></div><input class="background-range" id="background-opacity" type="range" min="0" max="100" step="1" value="${background.opacity}" aria-valuetext="${background.opacity}% visibility"></div>
-            <div class="field"><div class="background-range-label"><label for="background-saturation">Saturation</label><output id="background-saturation-value" for="background-saturation">${background.saturation}%</output></div><input class="background-range" id="background-saturation" type="range" min="0" max="150" step="1" value="${background.saturation}" aria-valuetext="${background.saturation}% saturation"></div>
-          </section>
-          <section class="cooking-text-settings" aria-labelledby="cooking-text-settings-heading">
-            <div class="settings-section-heading"><h3 id="cooking-text-settings-heading">Cooking text</h3><button type="button" class="button button-ghost" id="reset-cooking-text" aria-label="Reset cooking text colors">Reset</button></div>
-            <div class="cooking-color-fields">
-              <label class="cook-step-instruction">Instructions<input type="color" id="cook-color-instructions"></label>
-              <label class="cook-ingredient-mention">Ingredients<input type="color" id="cook-color-ingredients"></label>
-              <label class="temperature-mention">Temperature<input type="color" id="cook-color-temperature"></label>
-              <label class="time-mention">Time<input type="color" id="cook-color-time"></label>
+          <div class="settings-preferences">
+            <div>
+              <div class="field"><label for="theme">Color mode</label><select id="theme" class="input">${[["system","System"],["light","Light"],["dark","Dark"]].map(([value,label])=>`<option value="${value}" ${settings.theme===value?"selected":""}>${label}</option>`).join("")}</select></div>
+              <section class="background-settings" aria-labelledby="background-settings-heading">
+                <div class="settings-section-heading"><h3 id="background-settings-heading">Background</h3><button type="button" class="button button-ghost" id="reset-background" aria-label="Reset background">Reset</button></div>
+                <div class="background-picker" role="radiogroup" aria-labelledby="background-settings-heading">${backgrounds.map(({file,label})=>`<label class="background-option"><input type="radio" name="background-file" value="${file}" ${selectedBackgroundFile(settings)===file?"checked":""}><img src="backgrounds/${file}" alt="" loading="lazy" width="240" height="104"><span>${label}</span><svg class="background-selected" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></label>`).join("")}</div>
+                <div class="field"><div class="background-range-label"><label for="background-opacity">Visibility</label><output id="background-opacity-value" for="background-opacity">${background.opacity}%</output></div><input class="background-range" id="background-opacity" type="range" min="0" max="100" step="1" value="${background.opacity}" aria-valuetext="${background.opacity}% visibility"></div>
+                <div class="field"><div class="background-range-label"><label for="background-saturation">Saturation</label><output id="background-saturation-value" for="background-saturation">${background.saturation}%</output></div><input class="background-range" id="background-saturation" type="range" min="0" max="150" step="1" value="${background.saturation}" aria-valuetext="${background.saturation}% saturation"></div>
+              </section>
             </div>
-            <p class="cooking-text-preview cook-step-instruction">${Forms.highlightIngredients("Roast the garlic at 180°C for 20 minutes.",[{name:"Garlic"}],[])}</p>
-            ${renderPermanentIngredients(permanentIngredients)}
-          </section>
-          <div class="form-grid settings-defaults">
-            <div class="field"><label for="default-unit-system">Default units</label><select id="default-unit-system" class="input">${[["original","Recipe default"],["metric","Metric"],["imperial","Imperial"]].map(([value,label])=>`<option value="${value}" ${RecipeUnits.defaultSystem(settings)===value?"selected":""}>${label}</option>`).join("")}</select></div>
-            <div class="field"><label for="default-target-servings">Default servings</label><input id="default-target-servings" class="input" type="number" min="1" step="1" value="${RecipeUnits.servingCount(settings.defaultServings)||""}" placeholder="Recipe default" title="Leave blank to use each recipe’s serving count"></div>
+            <div>
+              <section class="cooking-text-settings" aria-labelledby="cooking-text-settings-heading">
+                <div class="settings-section-heading"><h3 id="cooking-text-settings-heading">Cooking text</h3><button type="button" class="button button-ghost" id="reset-cooking-text" aria-label="Reset cooking text colors">Reset</button></div>
+                <div class="cooking-color-fields">
+                  <label class="cook-step-instruction">Instructions<input type="color" id="cook-color-instructions"></label>
+                  <label class="cook-ingredient-mention">Ingredients<input type="color" id="cook-color-ingredients"></label>
+                  <label class="temperature-mention">Temperature<input type="color" id="cook-color-temperature"></label>
+                  <label class="time-mention">Time<input type="color" id="cook-color-time"></label>
+                </div>
+                <p class="cooking-text-preview cook-step-instruction">${Forms.highlightIngredients("Roast the garlic at 180°C for 20 minutes.",[{name:"Garlic"}],[])}</p>
+                ${renderPermanentIngredients(permanentIngredients)}
+              </section>
+              <div class="form-grid settings-defaults">
+                <div class="field"><label for="default-unit-system">Default units</label><select id="default-unit-system" class="input">${[["original","Recipe default"],["metric","Metric"],["imperial","Imperial"]].map(([value,label])=>`<option value="${value}" ${RecipeUnits.defaultSystem(settings)===value?"selected":""}>${label}</option>`).join("")}</select></div>
+                <div class="field"><label for="default-target-servings">Default servings</label><input id="default-target-servings" class="input" type="number" min="1" step="1" value="${RecipeUnits.servingCount(settings.defaultServings)||""}" placeholder="Recipe default" title="Leave blank to use each recipe’s serving count"></div>
+              </div>
+            </div>
           </div>
           <h3>${readOnlyCatalog()?"Shared cookbook":managedDrive()?"Google sign-in":"Google Drive"}</h3>${managedDrive()?"":`<p class="small">${configuredFolder?"Folder configured: "+Forms.escapeHtml(configuredFolder):"No Google Drive folder configured."}</p>`}<p class="small" id="drive-status">${Forms.escapeHtml(driveStatusText())}</p>
           <section class="dev-settings" aria-labelledby="dev-settings-heading">
