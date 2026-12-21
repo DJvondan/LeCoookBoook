@@ -2,6 +2,7 @@ const RecipeImport = (() => {
   const stages = ["prep", "cook", "finish"];
   const heatLevels = ["none", "low", "medium", "high"];
   const schemaVersion = 4;
+  const identifierPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
   const example = {
     schema_version: schemaVersion,
     title: "Lemon Chickpeas with Rice",
@@ -27,9 +28,9 @@ const RecipeImport = (() => {
       {section: "Cooking", stage: "prep", action: "Preheat the oven to 200°C conventional or 180°C fan.", ingredient_ids: [], duration_seconds: 0},
       {section: "Cooking", stage: "cook", action: "Bring the rice and water to a boil, then cover and simmer on low for about 15 minutes. Move on to the chickpeas while the rice cooks.", ingredient_ids: ["rice", "water"], duration_seconds: 0},
       {section: "Cooking", stage: "cook", action: "Warm the olive oil in an ovenproof skillet over medium heat for 30 seconds.", ingredient_ids: ["olive-oil"], duration_seconds: 30},
-      {section: "Cooking", stage: "cook", action: "Sauté the onion in the olive oil over medium heat until softened, then stir in the chickpeas.", ingredient_ids: ["olive-oil", "onion", "chickpeas"], duration_seconds: 0},
-      {section: "Cooking", stage: "cook", action: "Transfer the skillet to the oven and roast the chickpeas for 15–18 minutes until crisp. Check that the rice is tender before plating.", ingredient_ids: ["chickpeas", "rice"], duration_seconds: 0},
-      {section: "Serving", stage: "finish", action: "Fluff the cooked rice, spoon the garbanzo beans over it, and finish with lemon juice.", ingredient_ids: ["rice", "chickpeas", "lemon"], duration_seconds: 0}
+      {section: "Cooking", stage: "cook", action: "Sauté the onion in the olive oil over medium heat until softened, then stir in the garbanzo beans.", ingredient_ids: ["olive-oil", "onion", "chickpeas"], produces: {id: "chickpea-mixture", name: "Chickpea mixture"}, duration_seconds: 0},
+      {section: "Cooking", stage: "cook", action: "Transfer the skillet to the oven and roast the chickpea mixture for 15–18 minutes until crisp. Check that the rice is tender before plating.", ingredient_ids: ["rice"], prepared_ids: ["chickpea-mixture"], duration_seconds: 0},
+      {section: "Serving", stage: "finish", action: "Fluff the cooked rice, spoon the roasted chickpea mixture over it, and finish with lemon juice.", ingredient_ids: ["rice", "lemon"], prepared_ids: ["chickpea-mixture"], duration_seconds: 0}
     ]
   };
   function getPrompt() {
@@ -61,6 +62,7 @@ Fields
 - ingredients: a nonempty array of objects with name (a nonempty string), quantity (a string with the source amount or measurement description, or an empty string for an explicitly unmeasured ingredient), optional section (the source component title), and optional prep (source preparation or optional-use notes). Keep the ingredient identity in name and put its preparation in prep only if the source calls for it. If the recipe marks the ingredient optional, say so in prep and retain that qualification in any step that uses it. Leave section out for an unsectioned recipe. Each row's step ID is its lowercase name with runs of characters outside a-z and 0-9 replaced by hyphens, with hyphens removed from the ends. If that ID is empty or would duplicate another row, add a unique explicit id using lowercase letters, digits, and single separating hyphens. When an ingredient has separate amounts in different sections, retain those rows with unique explicit IDs instead of losing their component assignments.
 - Ingredient objects can include optional tags as an array of alternate names for highlighting in instructions. Use wording from the source or a common alias for the same ingredient, such as ["steak", "beef"] for "Sirloin steak". Leave tags out when the ingredient has no useful alternate wording. Use the ingredient ID in ingredient_ids.
 - steps: an array in execution order, or [] if the prep checklist covers the entire recipe. Each step has optional section (a short title such as "Day before", "Cooking", or "Assembly"), optional stage ("prep", "cook", or "finish"), action (one clear, complete instruction), ingredient_ids (an array of matching ingredient IDs, or [] if none), and duration_seconds (the exact timer in nonnegative whole seconds, with 0 when there is no useful single countdown). Use 30 for a 30-second whisk and 300 for a 5-minute simmer. Include any heat level, oven temperature, or appliance power from the recipe in action. Within each contiguous section, stage labels appear in the order prep, cook, finish. Stages may restart when the section changes. Omit a stage label if it would require changing the source order.
+- When a step makes a sauce, dressing, or other component that a later step uses, give the making step an optional produces object with id and name. Use a short name consistent with the source and an ID unique among the prepared components, using lowercase letters, digits, and separating hyphens. Link the ingredients used to make it in that step's ingredient_ids. In each later step that uses the component, mention its name in the action and add its ID to prepared_ids. List only ingredients used directly in that later step in ingredient_ids. Do not repeat the component's ingredients unless the step adds more of them separately. Omit prepared_ids where unused and keep prepared components out of the ingredients array.
 
 Temperatures and timing
 - Write all temperatures in °C in step instructions, ingredient prep and advance prep notes. Use source Celsius values when supplied. If the source gives conventional and fan settings, keep both with their labels, such as "200°C conventional or 180°C fan". Convert Fahrenheit-only values to the nearest whole °C, for example 350°F becomes 177°C.
@@ -231,7 +233,7 @@ Recipe to convert:
         throw new Error(`${field} tags must be an array of strings when provided.`);
       }
       const id = ingredient.id ?? Forms.ingredientId(name);
-      if (typeof id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || ids.has(id)) {
+      if (typeof id !== "string" || !identifierPattern.test(id) || ids.has(id)) {
         throw new Error(`${field} needs a unique id using lowercase letters, digits, and separating hyphens.`);
       }
       ids.add(id);
@@ -240,6 +242,7 @@ Recipe to convert:
       return {id, name, quantity: ingredient.quantity.trim(), ...(prep ? {prep} : {}), ...(section ? {section} : {}), ...(tags.length ? {tags} : {})};
     });
 
+    const preparedIds = new Set();
     let lastStage = -1, lastSection = "";
     const steps = data.steps.map((step, index) => {
       const field = `Step ${index + 1}`;
@@ -257,6 +260,20 @@ Recipe to convert:
       if(section !== lastSection) lastStage = -1;
       lastSection = section;
       const result = {action, ingredient_ids: [...new Set(step.ingredient_ids)], ...timing, ...(section ? {section} : {})};
+      if (step.prepared_ids !== undefined) {
+        if (!Array.isArray(step.prepared_ids) || !step.prepared_ids.every(id => preparedIds.has(id))) {
+          throw new Error(`${field} prepared_ids must be an array of IDs from components made in earlier steps.`);
+        }
+        if (step.prepared_ids.length) result.prepared_ids = [...new Set(step.prepared_ids)];
+      }
+      if (step.produces !== undefined) {
+        const {id, name} = step.produces ?? {};
+        if (typeof id !== "string" || !identifierPattern.test(id) || preparedIds.has(id)) {
+          throw new Error(`${field} produces needs a unique id using lowercase letters, digits, and separating hyphens.`);
+        }
+        result.produces = {id, name: requiredText(name, `${field} produces name`).replace(/\s+/g, " ")};
+        preparedIds.add(id);
+      }
       if (step.stage !== undefined) {
         const order = stages.indexOf(step.stage);
         if (order === -1) throw new Error(`${field} stage must be prep, cook, or finish.`);

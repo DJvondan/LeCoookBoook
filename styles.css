@@ -342,6 +342,7 @@ textarea { min-height:96px; padding:12px; resize:vertical; }
 .ingredient-options { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
 .ingredient-option { min-height:48px; border:1px solid var(--border); border-radius:8px; background:white; text-align:left; padding:8px 12px; }
 .ingredient-option.selected { border-color:var(--accent); background:#ECFDF5; }
+.prepared-options-heading { grid-column:1 / -1; margin:8px 0 0; font-size:14px; }
 .settings-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:24px; }
 .settings-head h1 { margin:0; }
 .settings-head .button { flex:none; }
@@ -599,6 +600,7 @@ textarea { min-height:96px; padding:12px; resize:vertical; }
 .step-ingredient-list li + li { padding-top:12px; border-top:1px solid var(--border); }
 .step-ingredient-quantity { text-align:end; font-variant-numeric:tabular-nums; }
 .step-ingredient-prep { grid-column:1 / -1; color:var(--text-secondary); font-size:14px; white-space:pre-line; }
+.step-component-note { margin:6px 0 0; color:var(--text-secondary); font-size:14px; overflow-wrap:anywhere; }
 .prep-checklist { display:grid; gap:8px; margin:0; padding:0; list-style:none; }
 .prep-ingredient { display:flex; align-items:flex-start; gap:12px; min-height:44px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:var(--surface); cursor:pointer; overflow-wrap:anywhere; }
 .prep-ingredient input { flex:none; width:20px; height:20px; margin-top:2px; accent-color:var(--primary); }

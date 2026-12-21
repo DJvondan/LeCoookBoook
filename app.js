@@ -481,14 +481,14 @@ const App = (() => {
     ].join("");
     return `<article class="card recipe-card" data-id="${Forms.escapeHtml(r.id)}"><div class="cuisine-strip" style="background:${Forms.escapeHtml(cuisineColors[cuisine]||"#F59E0B")}"></div><div class="card-image">${recipeArtwork(r,"card-placeholder",{lazy:true})}${badge}</div><div class="card-body"><div class="card-title-row"><h3>${Forms.escapeHtml(r.title)}</h3><span class="rating">★ ${Forms.escapeHtml(r.rating)}</span></div><p class="recipe-category-label">${Forms.escapeHtml(CookbookSettings.categoryName(r.category))}</p><div class="card-meta">${length?`<span class="time-mention">${length}</span>`:""}<span class="card-diets">${Forms.escapeHtml(r.meat_type)}</span>${markers?`<span class="recipe-card-markers">${markers}</span>`:""}</div></div></article>`;
   }
-  function detailStep(step,index,instruction) {
+  function detailStep(step,index,instruction,componentNotes) {
     const number=index+1;
     const total=Forms.stepDurationSeconds(step);
     const minutes=Math.floor(total/60);
     const seconds=total%60;
     const time=[minutes?`${minutes} min`:"",seconds?`${seconds} sec`:""].filter(Boolean).join(" ");
     const duration=time?` <span class="recipe-step-duration">${time}</span>`:"";
-    return `<div class="step-item" id="recipe-step-${number}"><div class="step-number">${number}</div><div><strong class="recipe-step-instruction cook-step-instruction">${instruction}</strong>${duration}</div></div>`;
+    return `<div class="step-item" id="recipe-step-${number}"><div class="step-number">${number}</div><div><strong class="recipe-step-instruction cook-step-instruction">${instruction}</strong>${duration}${componentNotes}</div></div>`;
   }
   function detailIngredient(ingredient,index,system,scale,steps) {
     const name=Forms.escapeHtml(ingredient.name);
@@ -523,19 +523,27 @@ const App = (() => {
     const permanent=Forms.permanentIngredients();
     const ingredientSteps=new Map();
     const groups=Forms.sectionGroups(recipe.steps);
+    const components=Forms.preparedComponents(recipe.steps);
     const hasSections=groups.some(group=>group.title);
     const html=groups.map(group=>{
       const rows=group.items.map(({item,index})=>{
         const linked=Forms.stepIngredients(item,ingredients);
-        const action=Forms.stepInstruction(item,linked,{expandShortActions:true});
+        const prepared=Forms.stepPreparedInputs(item,components,index);
+        const output=Forms.stepOutput(item,components,index);
+        const action=Forms.stepInstruction(item,[...linked,...prepared],{expandShortActions:true});
         const knownLinks=new Set(linked.map(({ingredient})=>ingredient).filter(Boolean));
-        const used=Forms.mentionedIngredients(action,ingredients,knownLinks);
+        const preparedMentions=output?[...prepared,output]:prepared;
+        const used=Forms.mentionedIngredients(action,ingredients,knownLinks,preparedMentions);
         for(const ingredient of used) {
           if(!ingredientSteps.has(ingredient)) ingredientSteps.set(ingredient,[]);
           ingredientSteps.get(ingredient).push(index+1);
         }
-        const mentions=[...ingredients,...linked.filter(({ingredient})=>!ingredient)];
-        return detailStep(item,index,Forms.highlightIngredients(action,mentions,permanent));
+        const mentions=[...ingredients,...linked.filter(({ingredient})=>!ingredient),...preparedMentions];
+        const componentNotes=[
+          ...prepared.map(({name,stepNumber})=>`Uses <strong>${Forms.escapeHtml(name)}</strong> from step ${stepNumber}`),
+          ...(output?[`Makes <strong>${Forms.escapeHtml(output.name)}</strong>`]:[])
+        ].map(note=>`<p class="step-component-note">${note}</p>`).join("");
+        return detailStep(item,index,Forms.highlightIngredients(action,mentions,permanent),componentNotes);
       }).join("");
       return hasSections?`<section class="recipe-step-section"><h3>${Forms.escapeHtml(group.title||"Other steps")}</h3>${rows}</section>`:rows;
     }).join("");
@@ -1070,6 +1078,7 @@ const App = (() => {
           <li>Enter the recipe name, cuisine, category, meat type, cook time, and pot or pan count. Add the original number of servings if you want to scale quantities later. Select <strong>Spicy</strong> to show a chilli on the recipe card. For work that needs to happen ahead of time, select <strong>Requires advance prep</strong> and optionally add a timing note.</li>
           <li>Enter each ingredient with its quantity and unit, such as <em>200 g</em>. Use <strong>Add ingredient</strong> for more rows. Add a prep note such as <em>finely chopped</em> to show it in the opening cooking checklist. Give adjacent ingredients the same optional section title to group them.</li>
           <li>Write each step in order, including any heat levels or temperatures in the instructions. Use <strong>Choose ingredients</strong> to link ingredients, and set a timer in minutes and seconds as needed. Use <strong>Add step</strong> for more rows and optional section titles such as <em>Day before</em> or <em>Cooking</em> to group them.</li>
+          <li>When a step makes something you use later, such as a sauce, name it in <strong>Prepares (optional)</strong>. In a later step, pick it from <strong>Prepared in earlier steps</strong> under <strong>Choose ingredients</strong>.</li>
           <li>In <strong>Photos</strong>, you can choose image files, paste an image, or add an image URL. Select <strong>Save Recipe</strong> to save and open the recipe.</li>
         </ol>
         <a class="button button-ghost" href="#/add">Enter a recipe manually</a>
@@ -1183,7 +1192,7 @@ const App = (() => {
     const catalogue=Inventory.ingredients.map(({name})=>name).sort((a,b)=>a.localeCompare(b));
     return `<section class="permanent-ingredients-field" aria-labelledby="permanent-ingredients-heading">
       <h4 id="permanent-ingredients-heading">Permanent ingredients</h4>
-      <p class="small" id="permanent-ingredients-help">Highlight these names in every recipe.</p>
+      <p class="small" id="permanent-ingredients-help">Highlight these words wherever they appear in recipe instructions and Cooking mode. Saved in this browser.</p>
       <ul class="permanent-ingredient-list" id="permanent-ingredients" role="list">${permanentIngredientRows(ingredients)}</ul>
       <p class="small" id="permanent-ingredients-empty"${ingredients.length?" hidden":""}>No permanent ingredients.</p>
       <form class="permanent-ingredient-add" id="permanent-ingredient-form">
