@@ -121,8 +121,11 @@ test('guests see existing recipes from legacy and categorized folders without pr
     advance_prep:true, advance_prep_note:'Soak overnight', rating:5, meat_type:'Vegetarian', pot_count:1, imageEmoji:'🍲',
     spicy:false, human:true, canModify:true, author:writer.email, creatorSub:writer.sub, driveFileId:'soup-data',
     ingredients:[{id:'tomato', name:'Tomato', quantity:'200 g', prep:'Chop', section:'Soup', tags:['tomatoes'], driveId:'ingredient-id'}],
-    steps:[{action:'Simmer the tomatoes', stage:'cook', section:'Soup', heat:'low', ingredient_ids:['tomato'],
-      duration_seconds:25, author:writer.email}],
+    steps:[
+      {action:'Simmer the tomatoes', stage:'cook', section:'Soup', heat:'low', ingredient_ids:['tomato'],
+        produces:{id:'sauce', name:'Tomato sauce', author:writer.email}, duration_seconds:25, author:writer.email},
+      {action:'Pour the sauce into the soup', prepared_ids:['sauce']}
+    ],
     image_paths:['soup.png', 'https://photos.example.test/soup.jpg', '../private.png', 'https://user:pass@photos.example.test/private.jpg']
   };
   f.recipe('soup-data', 'soup', soup);
@@ -137,7 +140,11 @@ test('guests see existing recipes from legacy and categorized folders without pr
       advance_prep:true, advance_prep_note:'Soak overnight', rating:5, meat_type:'Vegetarian', pot_count:1, imageEmoji:'🍲',
       spicy:false, human:true, canModify:false,
       ingredients:[{id:'tomato', name:'Tomato', quantity:'200 g', prep:'Chop', section:'Soup', tags:['tomatoes']}],
-      steps:[{action:'Simmer the tomatoes', stage:'cook', section:'Soup', heat:'low', ingredient_ids:['tomato'], duration_seconds:25}],
+      steps:[
+        {action:'Simmer the tomatoes', stage:'cook', section:'Soup', heat:'low', ingredient_ids:['tomato'],
+          produces:{id:'sauce', name:'Tomato sauce'}, duration_seconds:25},
+        {action:'Pour the sauce into the soup', prepared_ids:['sauce']}
+      ],
       image_paths:['soup.png', 'https://photos.example.test/soup.jpg']
     }],
     settings:{schema_version:1, categories:['Starter'], originColors:{France:'#123456'}}
@@ -231,6 +238,27 @@ test('malformed renderable fields never get saved by a writer or an admin', asyn
   await f.catalog.create(writer, valid);
   await rejects(f.catalog.update(admin, valid.id, {...valid, steps:[{action:{text:'Chop'}}]}), 400, 'invalidRecipe');
   assert.equal((await f.catalog.list(reader)).recipes[0].steps[0].action, 'Chop');
+});
+
+test('only earlier uniquely identified prepared components can be saved as step links', async () => {
+  const f = fixture(undefined, {publicCookbook:true});
+  const make = {action:'Mix the dressing', produces:{id:'dressing', name:'Dressing'}};
+  const use = {action:'Add the dressing', prepared_ids:['dressing']};
+  const input = {id:'salad', title:'Salad', steps:[make, use]};
+  const invalidSteps = [
+    [use, make],
+    [make, make],
+    [{...make, ...use}],
+    [use],
+    [{...make, produces:{id:'dressing', name:' '}}],
+    [{...use, prepared_ids:'dressing'}]
+  ];
+  for (const steps of invalidSteps) {
+    await rejects(f.catalog.create(writer, {...input, steps}), 400, 'invalidRecipe');
+  }
+  const saved = await f.catalog.create(writer, input);
+  assert.deepEqual(saved.steps, input.steps);
+  assert.deepEqual((await f.catalog.list(reader)).recipes[0].steps, input.steps);
 });
 
 test('deleting a recipe in a mixed legacy folder leaves its other recipes and files in place', async () => {

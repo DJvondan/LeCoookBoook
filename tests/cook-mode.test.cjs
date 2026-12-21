@@ -216,6 +216,44 @@ test("the step ingredient rows show only the prep notes for their linked ingredi
   assert.equal(JSON.stringify(recipe),before);
 });
 
+test("a prepared component replaces its raw inputs in a later cooking step",()=>{
+  const recipe={
+    ingredients:[
+      {id:"lemon",name:"Lemon juice",quantity:"2 tbsp",prep:"Juice the lemon."},
+      {id:"soy",name:"Soy sauce",quantity:"1 tbsp"},
+      {id:"rice",name:"Rice",quantity:"200 g"}
+    ],
+    steps:[
+      {
+        action:"Whisk the lemon juice and soy sauce to make Lemon & Soy Dressing. Set aside a bowl for the crispy topping.",
+        ingredient_ids:["lemon","soy"],
+        produces:{id:"dressing",name:"Lemon & Soy Dressing"},
+        prepared_ids:["topping"]
+      },
+      {action:"Pour the Lemon & Soy Dressing over the rice.",ingredient_ids:["rice"],prepared_ids:["dressing"]},
+      {action:"Make the crispy topping.",produces:{id:"topping",name:"Crispy topping"}}
+    ]
+  };
+  const session=cooking([],{recipe});
+  assert.match(session.html,/Juice the lemon\./);
+  assert.doesNotMatch(session.html,/Lemon &amp; Soy Dressing/);
+
+  session.click("cook-next");
+  assert.match(session.html,/<span class="cook-ingredient-mention">Lemon &amp; Soy Dressing<\/span>/);
+  assert.match(session.html.replace(/<[^>]*>/g,""),/Makes\s+Lemon &amp; Soy Dressing/);
+  assert.match(session.html,/Lemon juice<\/span><strong class="step-ingredient-quantity">2 tbsp/);
+  assert.match(session.html,/Soy sauce<\/span><strong class="step-ingredient-quantity">1 tbsp/);
+  assert.doesNotMatch(session.html,/Crispy topping|class="cook-ingredient-mention">crispy topping/);
+
+  session.click("cook-next");
+  assert.match(session.html,/<span class="cook-ingredient-mention">Lemon &amp; Soy Dressing<\/span>/);
+  const panel=session.html.match(/<section class="step-ingredient-panel"[^>]*>([\s\S]*?)<\/section>/)[1];
+  assert.match(panel,/Lemon &amp; Soy Dressing/);
+  assert.match(panel.replace(/<[^>]*>/g,""),/Prepared in\s+step 1/);
+  assert.match(panel,/Rice<\/span><strong class="step-ingredient-quantity">200 g/);
+  assert.doesNotMatch(panel,/Lemon juice|Soy sauce|2 tbsp|1 tbsp/);
+});
+
 test("recipe ingredient mentions highlight whole names while preserving instruction text",()=>{
   const action="Fold the RED ONIONS into the tomato and crème fraîche.\nAdd sauce (hot) & mild <gently> with salt. Keep the salted Olive Oil separate; the red onion stays raw.";
   const ingredients=[

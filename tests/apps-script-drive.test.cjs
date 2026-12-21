@@ -134,7 +134,11 @@ test("exports the existing flat and nested cookbook with only linked photos and 
   f.put("nested-doc", "soup-folder", "soup.json", {
     id:"soup", title:"Soup", category:"Dinner", author:writer.email, driveId:"private1", pending:true,
     ingredients:[{id:"oil", name:"Olive oil", quantity:"2 tsp", notesOwner:writer.email}],
-    steps:[{action:"Heat oil", ingredient_ids:["oil"], duration_seconds:25, notesOwner:writer.email}],
+    steps:[
+      {action:"Heat oil", ingredient_ids:["oil"], duration_seconds:25, notesOwner:writer.email,
+        produces:{id:"oil-mixture", name:"Seasoned oil", notesOwner:writer.email}},
+      {action:"Stir in the seasoned oil", prepared_ids:["oil-mixture"]}
+    ],
     image_paths:["soup.png", "missing.jpg", "https://photos.example.test/soup.jpg", "../outside.png", "https://me:password@photos.example.test/no.jpg"]
   });
   const image = f.put("private-drive-photo-id", "soup-folder", "soup.png", png, "image/png");
@@ -150,7 +154,10 @@ test("exports the existing flat and nested cookbook with only linked photos and 
   assert.deepEqual(soup, {
     id:"soup", title:"Soup", category:"Dinner",
     ingredients:[{id:"oil", name:"Olive oil", quantity:"2 tsp"}],
-    steps:[{action:"Heat oil", ingredient_ids:["oil"], duration_seconds:25}],
+    steps:[
+      {action:"Heat oil", ingredient_ids:["oil"], duration_seconds:25, produces:{id:"oil-mixture", name:"Seasoned oil"}},
+      {action:"Stir in the seasoned oil", prepared_ids:["oil-mixture"]}
+    ],
     image_paths:["soup.png", "missing.jpg", "https://photos.example.test/soup.jpg"], canModify:false
   });
   assert.deepEqual(result.settings, {schema_version:1, categories:["Dinner"], originColors:{France:"#123456"}});
@@ -176,7 +183,10 @@ test("contributors submit private drafts and only the admin-approved revision re
   const input = {
     id:"salad", title:"Chopped salad", category:"Starter", image_paths:[dataPhoto],
     author:other.email, creatorSub:other.sub, ingredients:[{id:"pepper", name:"Pepper", quantity:"1 tsp"}],
-    steps:[{action:"Chop vegetables", duration_seconds:10}]
+    steps:[
+      {action:"Mix the dressing", ingredient_ids:["pepper"], produces:{id:"dressing", name:"Dressing"}},
+      {action:"Toss with the dressing", prepared_ids:["dressing"], duration_seconds:10}
+    ]
   };
   denied(() => f.storage.create(null, input, config), 401, "sessionRequired");
   denied(() => f.storage.create(reader, input, config), 403, "readerOnly");
@@ -184,6 +194,7 @@ test("contributors submit private drafts and only the admin-approved revision re
   assert.equal(first.pending, true);
   assert.equal(first.canModify, true);
   assert.equal(first.author, undefined);
+  assert.deepEqual(plain(first.steps), input.steps);
   const [name] = first.image_paths;
   assert.match(name, /^image-[\w-]{43}\.png$/);
   assert.equal(f.storage.exportCatalog(config).recipes.length, 0);
@@ -204,6 +215,7 @@ test("contributors submit private drafts and only the admin-approved revision re
   assert.equal(published.title, "Chopped garden salad");
   const viewed = f.storage.exportCatalog(config);
   assert.equal(viewed.recipes[0].title, published.title);
+  assert.deepEqual(plain(viewed.recipes[0].steps), input.steps);
   assert.equal(viewed.assets[0].name, name);
   assert.equal(f.storage.list(writer, config).recipes[0].canModify, true);
   assert.equal(f.storage.list(other, config).recipes[0].canModify, false);
@@ -218,6 +230,23 @@ test("contributors submit private drafts and only the admin-approved revision re
   assert.equal(approved.id, input.id);
   assert.equal(f.storage.exportCatalog(config).recipes[0].title, "Tomato salad");
   assert.equal(JSON.parse(original.getBlob().getDataAsString()).title, "Tomato salad");
+});
+
+test("rejects malformed, duplicate and forward prepared component links", () => {
+  const f = fixture();
+  const make = {action:"Mix the sauce", produces:{id:"sauce", name:"Sauce"}};
+  const use = {action:"Add the sauce", prepared_ids:["sauce"]};
+  const invalidSteps = [
+    [use, make],
+    [make, make],
+    [{...make, ...use}],
+    [use],
+    [{...make, produces:{id:"", name:"Sauce"}}],
+    [{...use, prepared_ids:"sauce"}]
+  ];
+  for (const steps of invalidSteps) {
+    denied(() => f.storage.create(writer, {id:"salad", title:"Salad", steps}, config), 400, "invalidRecipe");
+  }
 });
 
 test("rejects stale approvals, prevents claiming legacy authorship, and leaves original metadata intact", () => {
