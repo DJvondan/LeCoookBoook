@@ -213,8 +213,7 @@ const CookbookConnection = (() => {
       ["reader", "writer", "admin"].includes(session.actor?.role) && typeof session.actor.email === "string";
   }
 
-  async function exchange(handoff) {
-    const session = await request("/auth/exchange", {method:"POST", body:handoff});
+  function rememberSession(session) {
     if (!validSession(session) || session.expiresAt <= Date.now()) {
       throw new Error("The cookbook server did not establish a sign-in session. Try again.");
     }
@@ -228,10 +227,32 @@ const CookbookConnection = (() => {
     return saved;
   }
 
+  async function exchange(handoff) {
+    return rememberSession(await request("/auth/exchange", {method:"POST", body:handoff}));
+  }
+
+  async function contributorRequest(action, session, fields={}) {
+    if (readOnlyCatalog() || !appsScriptMode()) throw readOnlyError();
+    if (!validSession(session) || session.expiresAt <= Date.now()) {
+      throw responseError(401, {reason:"sessionExpired", message:"Sign in to the cookbook again to continue."});
+    }
+    return scriptRequest(action, {...fields, token:session.token});
+  }
+
+  async function contributorIdentity(action, session, fields) {
+    const {actor} = await contributorRequest(action, session, fields);
+    const updated = {...session, actor};
+    if (!validSession(updated) || typeof actor.sub !== "string" || (session.actor.sub && actor.sub !== session.actor.sub)) {
+      throw new Error("The cookbook did not return this Google account. Sign in again to continue.");
+    }
+    return load()?.token === session.token ? rememberSession(updated) : updated;
+  }
+
   async function logout(token) {
     clear(token);
     if (token) await request("/auth/logout", {token, method:"POST"});
   }
 
-  return {start, takeHandoff, load, clear, exchange, endpoint, request, logout, catalogPhoto, loadPublicCatalog};
+  return {start, takeHandoff, load, clear, exchange, endpoint, request, logout, catalogPhoto, loadPublicCatalog,
+    contributorRequest, contributorIdentity};
 })();

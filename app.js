@@ -24,11 +24,13 @@ const App = (() => {
   let driveAuthorization=null, driveExpiryTimer=null;
   let managedAuthorization=null, managedExpired=false, managedCatalogStatus=null, managedWriteUnavailable=false;
   let leavingForGoogle=false;
+  const inviteSecret=/^[A-Za-z0-9_-]{43}$/;
   let displayedBackgroundFile="";
 
   function readOnlyCatalog() { return window.LECOOOKBOOOK_CONFIG?.appsScriptCatalogMode==="read-only"; }
   function appsScriptDrive() { return readOnlyCatalog()||Boolean(window.LECOOOKBOOOK_CONFIG?.appsScriptUrl); }
   function managedDrive() { return appsScriptDrive()||Boolean(window.LECOOOKBOOOK_CONFIG?.googleAuthBackendUrl); }
+  function appsScriptReader() { return appsScriptDrive()&&managedAuthorization?.actor.role==="reader"; }
   function canAddRecipe() { return !readOnlyCatalog()&&(!managedDrive()||(driveConnected&&!driveSessionExpired()&&RecipeService.canCreateRecipe())); }
   function showAddRecipeAction() { return !readOnlyCatalog()&&(!managedDrive()||managedAuthorization?.actor?.role!=="reader"); }
   function canRateRecipe(recipe) { return !managedDrive()||RecipeService.canRateRecipe(recipe); }
@@ -174,7 +176,7 @@ const App = (() => {
   function driveButtonLabel() {
     if(managedDrive()) {
       if(connectingDrive) return "Connecting…";
-      if(driveConnected) return "Sign out";
+      if(driveConnected||appsScriptReader()) return "Sign out";
       if(managedAuthorization&&!driveSessionExpired()) return "Retry cookbook";
       return managedExpired?"Sign in again":"Sign in with Google";
     }
@@ -185,6 +187,7 @@ const App = (() => {
   function driveStatusText() {
     if(readOnlyCatalog()) return managedCatalogNotice()||"Anyone can browse the cookbook without an account. Recipe contributions are currently unavailable.";
     if(managedDrive()) {
+      if(appsScriptReader()) return `Signed in as ${managedAuthorization.actor.email}. You need an invitation to contribute.`;
       if(driveConnected) return `Signed in as ${managedAuthorization.actor.email} (${managedAuthorization.actor.role}).`;
       if(managedWriteUnavailable) return "The published cookbook is available. Editing is temporarily unavailable.";
       if(managedAuthorization&&!connectingDrive) return "Google sign-in succeeded. The shared cookbook could not be loaded.";
@@ -208,6 +211,8 @@ const App = (() => {
       addButton.textContent=addGoogleButtonLabel();
       addButton.disabled=signInBusy();
     }
+    const inviteButton=document.getElementById("invite-sign-in");
+    if(inviteButton) inviteButton.disabled=signInBusy();
     const status=document.getElementById("drive-status");
     if(status) status.textContent=driveStatusText();
   }
@@ -286,6 +291,7 @@ const App = (() => {
       if(canAddRecipe()) renderAddRecipe(hash.endsWith("/import") ? "import" : "manual");
       else renderAddRecipeAccess();
     }
+    else if(hash==="/invite"||hash.startsWith("/invite/")) renderInvite(hash.slice("/invite/".length));
     else if(hash.startsWith("/recipe/")) {
       const parts=hash.split("/");
       const id=decodeURIComponent(parts[2]);
@@ -733,6 +739,7 @@ const App = (() => {
           recipes=recipes.map(item=>item.id===id ? updated : item);
           toast("Rating saved to Google Drive, but the browser copy could not be updated. Reload the cookbook.");
         } else toast(error.reason==="driveSessionChanged"?error.message:driveConnected ? `Could not save your rating. ${driveErrorMessage(error)}` : "Could not save your rating. Try again.");
+        void reconcileContributorError(error);
       } finally {
         pendingRatings.delete(id);
         setRatingControls(recipes.find(item=>item.id===id)||updated,false);
@@ -877,6 +884,7 @@ const App = (() => {
       toast(published.publicationQueued?"Recipe approved. The public cookbook will update after the Pages build.":"Recipe approved. The public cookbook will update when it is next published.");
     } catch(error) {
       toast(`Could not publish the recipe. ${driveErrorMessage(error)}`);
+      void reconcileContributorError(error);
       if(driveErrorStatus(error)===409) {
         try { recipes=await RecipeService.list(); }
         catch { toast("Reload the cookbook to see the latest draft."); }
@@ -955,6 +963,7 @@ const App = (() => {
         editor.inert=false;
         if(button.isConnected) button.focus();
         toast(`${withdrawing?"Could not withdraw the draft.":"Could not delete the recipe."} ${driveErrorMessage(error)}`);
+        void reconcileContributorError(error);
         return;
       } finally {
         pendingRecipeChange=null;
@@ -979,17 +988,58 @@ const App = (() => {
     return "Continue with Google";
   }
   function renderAddRecipeAccess() {
-    const reader=driveConnected&&managedAuthorization?.actor.role==="reader";
+    const reader=appsScriptReader()||(driveConnected&&managedAuthorization?.actor.role==="reader");
     app.innerHTML=shell(`<main class="main recipe-editor-page add-recipe-page">
       <header class="recipe-editor-header"><h1>Add Recipe</h1></header>
       <section class="card recipe-save-status">
-        <p>${readOnlyCatalog()?"Recipe contributions are currently unavailable.":reader?"Your account has read-only access. Ask a cookbook admin for contributor access.":appsScriptDrive()?"Sign in with Google to submit a recipe for review.":"Sign in with an approved Google account to add a recipe."}</p>
+        <p>${readOnlyCatalog()?"Recipe contributions are currently unavailable.":appsScriptDrive()?(reader?"Ask a cookbook contributor to invite you before you can add a recipe.":"Sign in with Google. You need an invitation before you can contribute."):(reader?"Your account has read-only access. Ask a cookbook admin for contributor access.":"Sign in with an approved Google account to add a recipe.")}</p>
         ${reader||readOnlyCatalog()?"":`<button type="button" class="button button-primary" id="add-google-auth" ${signInBusy()?"disabled":""}>${addGoogleButtonLabel()}</button>`}
         <a class="button button-ghost" href="#/">Back to recipes</a>
       </section>
     </main>`);
     bindShell();
     document.getElementById("add-google-auth")?.addEventListener("click",connectDrive);
+  }
+  function renderInvite(secret) {
+    const available=appsScriptDrive()&&!readOnlyCatalog();
+    const valid=available&&inviteSecret.test(secret);
+    const authorization=managedAuthorization;
+    app.innerHTML=shell(`<main class="main recipe-editor-page">
+      <header class="recipe-editor-header"><h1>Cookbook invitation</h1></header>
+      <section class="card recipe-save-status">
+        ${!valid?`<p>${available?"This invitation link is incomplete. Ask the contributor to share the full link again.":"Recipe contributions are currently unavailable."}</p>`:
+          authorization?`<p>Accept this invitation with <strong>${Forms.escapeHtml(authorization.actor.email)}</strong>. If the invitation went to a different address, sign out and choose that Google account.</p>
+            <button type="button" class="button button-primary" id="accept-invite" ${signInBusy()?"disabled":""}>Accept invitation</button>`:
+            `<p>Sign in with the Google account that matches the email address on the invitation.</p>
+            <button type="button" class="button button-primary" id="invite-sign-in" ${signInBusy()?"disabled":""}>Continue with Google</button>`}
+        <a class="button button-ghost" href="#/">Back to recipes</a>
+        <p id="invite-status" role="status" aria-live="polite"></p>
+      </section>
+    </main>`);
+    bindShell();
+    document.getElementById("invite-sign-in")?.addEventListener("click",connectDrive);
+    document.getElementById("accept-invite")?.addEventListener("click",async event=>{
+      const button=event.currentTarget;
+      const status=document.getElementById("invite-status");
+      button.disabled=true;
+      status.textContent="Accepting invitation…";
+      try {
+        const authorized=await CookbookConnection.contributorIdentity("acceptInvite",authorization,{invitation:secret});
+        if(managedAuthorization?.token!==authorization.token) return;
+        managedAuthorization=authorized;
+        if(button.isConnected) history.replaceState(history.state,"","#/");
+        toast("Invitation accepted. You can now submit recipes.");
+        await connectManagedOnLoad(null,{verified:true});
+      } catch(error) {
+        if(!button.isConnected) return;
+        if(driveErrorStatus(error)===401) {
+          toast(error.message);
+          await expireManagedConnection(authorization.token);
+        } else status.textContent=error.message;
+      } finally {
+        if(button.isConnected) button.disabled=false;
+      }
+    });
   }
   function renderAddRecipe(initialTab) {
     const cuisineNames=cuisineOptions(Inventory.originColors(recipes));
@@ -1061,7 +1111,7 @@ const App = (() => {
       <section class="card help-card" aria-labelledby="help-overview">
         <h2 id="help-overview">Using the cookbook</h2>
         <p>Find a recipe on Home and open it to adjust servings, start cooking, or add its ingredients to your shopping list. Change your preferred units or default servings in Settings.</p>
-        ${readOnlyCatalog()?"<p>Recipes are open to everyone. Recipe contributions are currently unavailable.</p>":appsScriptDrive()?"<p>Choose <strong>Add Recipe</strong> and sign in with Google to contribute. A cookbook administrator reviews submissions before visitors can see them.</p>":managedDrive()?"<p>Choose <strong>Add Recipe</strong> and sign in with Google to contribute. Approved contributors can add recipes and edit their own.</p>":"<p>Choose <strong>Connect Drive</strong> before saving a recipe to share it with your cookbook. Recipes saved while disconnected stay in this browser.</p>"}
+        ${readOnlyCatalog()?"<p>Recipes are open to everyone. Recipe contributions are currently unavailable.</p>":appsScriptDrive()?"<p>Open an invitation from a cookbook contributor and sign in with Google to join. A cookbook administrator reviews submissions before visitors can see them.</p>":managedDrive()?"<p>Choose <strong>Add Recipe</strong> and sign in with Google to contribute. Approved contributors can add recipes and edit their own.</p>":"<p>Choose <strong>Connect Drive</strong> before saving a recipe to share it with your cookbook. Recipes saved while disconnected stay in this browser.</p>"}
       </section>
       ${readOnlyCatalog()?"":`<section class="card help-card" aria-labelledby="help-manual">
         <h2 id="help-manual">Add a recipe manually</h2>
@@ -1251,6 +1301,98 @@ const App = (() => {
       defaultServings:RecipeUnits.servingCount(settings.defaultServings)
     };
   }
+  function renderContributorSettings() {
+    if(!appsScriptDrive()||!driveConnected||appsScriptReader()) return "";
+    return `<section class="card settings-card contributor-settings" id="contributor-settings" aria-labelledby="contributor-settings-heading">
+      <h2 id="contributor-settings-heading">Contributors</h2>
+      <div id="contributor-list"></div>
+      <form id="invite-contributor-form">
+        <div class="field"><label for="invite-email">Email address to invite</label><input id="invite-email" class="input" type="email" autocomplete="off" required maxlength="254"></div>
+        <button type="submit" class="button button-primary">Create invitation</button>
+      </form>
+      <div id="invite-result" hidden>
+        <p>Share this link privately with the person you invited.</p>
+        <div class="field"><label for="invite-link">Invitation link</label><input id="invite-link" class="input" type="text" readonly autocomplete="off"></div>
+        <button type="button" class="button button-ghost" id="copy-invite-link">Copy invitation link</button>
+      </div>
+      <p id="contributor-status" role="status" aria-live="polite"></p>
+    </section>`;
+  }
+  function bindContributorSettings() {
+    const panel=document.getElementById("contributor-settings");
+    if(!panel) return;
+    const authorization=managedAuthorization;
+    const list=document.getElementById("contributor-list");
+    const status=document.getElementById("contributor-status");
+    const form=document.getElementById("invite-contributor-form");
+    const email=document.getElementById("invite-email");
+    const result=document.getElementById("invite-result");
+    const link=document.getElementById("invite-link");
+    let busy=false, createdInviteId;
+    function draw({contributors,invitations,canRemove}) {
+      const rows=(entries,pending)=>entries.map(entry=>`<li><span>${Forms.escapeHtml(entry.email)}${pending?"":entry.role==="admin"?" · Administrator":" · Contributor"}</span>
+        ${pending&&Number.isFinite(entry.expiresAt)?` <small>Expires ${Forms.escapeHtml(new Date(entry.expiresAt).toLocaleDateString())}</small>`:""}
+        ${canRemove&&(pending||entry.role!=="admin")?`<button type="button" class="button button-ghost" data-remove-contributor="${Forms.escapeHtml(entry.id)}" data-pending="${pending}">${pending?"Cancel invitation":"Remove"}</button>`:""}</li>`).join("");
+      list.innerHTML=`<ul>${rows(contributors,false)}</ul>${invitations.length?`<h3>Pending invitations</h3><ul>${rows(invitations,true)}</ul>`:""}`;
+    }
+    async function refresh() {
+      const entries=await CookbookConnection.contributorRequest("contributors",authorization);
+      if(panel.isConnected) draw(entries);
+    }
+    async function run(message,action) {
+      if(busy||managedAuthorization?.token!==authorization?.token) return;
+      busy=true;
+      panel.setAttribute("aria-busy","true");
+      form.querySelector("button").disabled=true;
+      status.textContent=message;
+      try { await action(); }
+      catch(error) {
+        if(panel.isConnected) status.textContent=error.message;
+        await reconcileContributorError(error,authorization);
+      } finally {
+        busy=false;
+        panel.removeAttribute("aria-busy");
+        form.querySelector("button").disabled=false;
+      }
+    }
+    void run("Loading contributors…",async()=>{await refresh(); status.textContent="";});
+    form.addEventListener("submit",event=>{
+      event.preventDefault();
+      const address=email.value.trim();
+      void run("Creating invitation…",async()=>{
+        const {id,invitation}=await CookbookConnection.contributorRequest("inviteContributor",authorization,{email:address});
+        if(!inviteSecret.test(invitation)) throw new Error("Could not read the invitation link.");
+        if(!panel.isConnected) return;
+        const url=new URL(location.href);
+        url.search="";
+        url.hash=`/invite/${invitation}`;
+        link.value=url.href;
+        createdInviteId=id;
+        result.hidden=false;
+        email.value="";
+        status.textContent="Invitation created.";
+        await refresh();
+      });
+    });
+    document.getElementById("copy-invite-link").addEventListener("click",async()=>{
+      try { await navigator.clipboard.writeText(link.value); status.textContent="Invitation link copied."; }
+      catch { link.focus(); link.select(); status.textContent="Copy the selected invitation link."; }
+    });
+    list.addEventListener("click",event=>{
+      const button=event.target.closest("[data-remove-contributor]");
+      if(!button||busy) return;
+      const pending=button.dataset.pending==="true";
+      const name=button.parentElement.querySelector("span").textContent;
+      if(!confirm(pending?`Cancel the invitation for ${name}?`:`Remove contributor access for ${name}?`)) return;
+      void run(pending?"Canceling invitation…":"Removing contributor…",async()=>{
+        const id=button.dataset.removeContributor;
+        await CookbookConnection.contributorRequest("removeContributor",authorization,{id});
+        if(createdInviteId===id) { link.value=""; result.hidden=true; createdInviteId=undefined; }
+        await refresh();
+        status.textContent=pending?"Invitation canceled.":"Contributor removed.";
+      });
+    });
+  }
   function renderSettings() {
     let openedSubmission=pendingSettingsDraft;
     const savedSettings=Inventory.getSettings();
@@ -1299,8 +1441,10 @@ const App = (() => {
           </section>
         </section>
       </div>
+      ${renderContributorSettings()}
     </main>`);
     bindShell();
+    bindContributorSettings();
     bindDevRefresh();
     if(openedSubmission) applyTheme(settings);
     const fields=document.getElementById("settings-fields");
@@ -1432,6 +1576,7 @@ const App = (() => {
       } catch(error) {
         if(error?.reason==="cookbookOwnerRequired") document.getElementById("cookbook-settings")?.setAttribute("hidden","");
         toast(!cookbookChanged?"Could not save your preferences in this browser.":submission.cookbookSaved?"Cookbook settings saved, but personal preferences could not be saved in this browser.":`Could not save cookbook settings. ${driveErrorMessage(error)}`);
+        if(cookbookChanged) void reconcileContributorError(error);
       } finally {
         pendingSettingsDraft=null;
         savingSettings=false;updateDriveButton();
@@ -1603,6 +1748,7 @@ const App = (() => {
       if(!onStartingPage()&&(!draft||location.hash!==detailHash)) {
         toast(`“${recipe.title}” — ${explanation}${draft?" Open its draft from Home to retry.":""}`);
       }
+      void reconcileContributorError(error);
       throw new Error(explanation+(!error?.recipeSaved&&form.isConnected?" Your changes are still here.":""));
     } finally {
       pendingRecipeChange=null;
@@ -1697,6 +1843,8 @@ const App = (() => {
   function refreshViewAfterDriveConnection() {
     const cookbookPanel=document.getElementById("cookbook-settings");
     if(cookbookPanel) cookbookPanel.hidden=!RecipeService.canManageCookbook();
+    const contributorPanel=document.getElementById("contributor-settings");
+    if(contributorPanel) contributorPanel.hidden=!driveConnected||appsScriptReader();
     const settingsEdited=document.getElementById("settings-fields")?.dataset?.edited==="true";
     if(location.hash===renderedHash&&(settingsEdited||draftCheck?.())) return;
     if(managedDrive()&&location.hash===renderedHash&&document.getElementById("cooking-overlay")) {
@@ -1746,7 +1894,7 @@ const App = (() => {
     script.onerror=()=>{ script.remove(); };
     document.head.appendChild(script);
   }
-  async function connectManagedOnLoad(handoff) {
+  async function connectManagedOnLoad(handoff,{verified=false}={}) {
     if(readOnlyCatalog()) return loadManagedGuest();
     if(handoff?.error) {
       toast(handoff.error);
@@ -1757,24 +1905,40 @@ const App = (() => {
     if(cached?.expiresAt<=Date.now()) return expireManagedConnection(cached.token);
     connectingDrive=true;
     updateDriveButton();
-    let guestFallback=false, writeUnavailable=false;
+    let guestFallback=false, writeUnavailable=false, reader=false;
     try {
-      const authorization=cached||await CookbookConnection.exchange(handoff);
+      let authorization=cached||await CookbookConnection.exchange(handoff);
       managedAuthorization=authorization;
-      recipes=await RecipeService.initManaged(authorization);
-      driveConnected=true;
+      if(appsScriptDrive()&&cached&&cached.actor.role!=="reader"&&!verified) {
+        authorization=await CookbookConnection.contributorIdentity("session",cached);
+        managedAuthorization=authorization;
+      }
+      reader=appsScriptReader();
+      if(reader) {
+        driveConnected=false;
+        RecipeService.disconnectDrive();
+        recipes=RecipeService.getCache();
+        applyBackgroundImage("");
+      } else {
+        recipes=await RecipeService.initManaged(authorization);
+        driveConnected=true;
+        managedCatalogStatus="available";
+        void refreshBackgroundImage();
+      }
       managedExpired=false;
       managedWriteUnavailable=false;
-      managedCatalogStatus="available";
       clearTimeout(driveExpiryTimer);
       driveExpiryTimer=setTimeout(expireManagedConnection,Math.max(0,authorization.expiresAt-Date.now()));
-      void refreshBackgroundImage();
-      if(handoff) toast("Signed in to the shared cookbook.");
+      if(handoff) toast("Signed in to the cookbook.");
     } catch(error) {
       guestFallback=!managedAuthorization||driveErrorStatus(error)===401;
       if(!guestFallback&&appsScriptDrive()) {
         writeUnavailable=true;
         managedWriteUnavailable=true;
+        driveConnected=false;
+        RecipeService.disconnectDrive();
+        recipes=RecipeService.getCache();
+        applyBackgroundImage("");
         toast(`Could not connect to recipe editing. ${error.message}`);
       } else if(!guestFallback) {
         managedCatalogStatus="error";
@@ -1783,12 +1947,12 @@ const App = (() => {
     } finally {
       connectingDrive=false;
       updateDriveButton();
-      if(!guestFallback&&!writeUnavailable) refreshViewAfterDriveConnection();
+      if(!guestFallback&&!writeUnavailable&&!reader) refreshViewAfterDriveConnection();
     }
     if(guestFallback) {
       if(managedAuthorization) await expireManagedConnection();
       else await loadManagedGuest();
-    } else if(writeUnavailable) await loadManagedGuest();
+    } else if(writeUnavailable||reader) await loadManagedGuest();
   }
   async function loadManagedGuest() {
     managedCatalogStatus="loading";
@@ -1802,6 +1966,13 @@ const App = (() => {
     }
     updateDriveButton();
     refreshViewAfterDriveConnection();
+  }
+  async function reconcileContributorError(error,authorization=managedAuthorization) {
+    if(!appsScriptDrive()||!authorization||managedAuthorization?.token!==authorization.token) return;
+    if(driveErrorStatus(error)===401) await expireManagedConnection(authorization.token);
+    else if(driveErrorStatus(error)===403&&["contributorRequired","cookbookAdminRequired"].includes(error.reason)) {
+      await connectManagedOnLoad(null);
+    }
   }
   function resetManagedConnection() {
     clearTimeout(driveExpiryTimer);
@@ -1819,7 +1990,7 @@ const App = (() => {
     return loadManagedGuest();
   }
   async function connectManaged() {
-    if(driveConnected&&!driveSessionExpired()) {
+    if((driveConnected||appsScriptReader())&&!driveSessionExpired()) {
       if(!canLeaveDraft()||(manualRecipeDrafts.size&&!confirm("Discard your unsaved recipe drafts and sign out?"))) return;
       manualRecipeDrafts.clear();
       watchDraft();
