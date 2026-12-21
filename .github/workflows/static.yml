@@ -47,13 +47,21 @@ jobs:
       - name: Stage browser files
         env:
           COOKBOOK_APPS_SCRIPT_URL: ${{ vars.COOKBOOK_APPS_SCRIPT_URL }}
+          COOKBOOK_CONTRIBUTOR_SCRIPT_URL: ${{ vars.COOKBOOK_CONTRIBUTOR_SCRIPT_URL }}
           COOKBOOK_ENABLE_CONTRIBUTIONS: ${{ vars.COOKBOOK_ENABLE_CONTRIBUTIONS }}
           COOKBOOK_PRIVACY_POLICY_URL: ${{ vars.COOKBOOK_PRIVACY_POLICY_URL }}
         run: |
           options=()
           if [[ -n "$COOKBOOK_APPS_SCRIPT_URL" ]]; then
-            options+=(--apps-script-url "$COOKBOOK_APPS_SCRIPT_URL")
-            if [[ "$COOKBOOK_ENABLE_CONTRIBUTIONS" != 'true' ]]; then options+=(--read-only); fi
+            if [[ "$COOKBOOK_ENABLE_CONTRIBUTIONS" == 'true' ]]; then
+              if [[ -z "$COOKBOOK_CONTRIBUTOR_SCRIPT_URL" ]]; then
+                echo 'Set COOKBOOK_CONTRIBUTOR_SCRIPT_URL before enabling contributions.' >&2
+                exit 1
+              fi
+              options+=(--apps-script-url "$COOKBOOK_CONTRIBUTOR_SCRIPT_URL")
+            else
+              options+=(--apps-script-url "$COOKBOOK_APPS_SCRIPT_URL" --read-only)
+            fi
           fi
           if [[ -n "$COOKBOOK_PRIVACY_POLICY_URL" ]]; then options+=(--privacy-policy-url "$COOKBOOK_PRIVACY_POLICY_URL"); fi
           node scripts/stage-pages.cjs _site "${options[@]}"
