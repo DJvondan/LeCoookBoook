@@ -85,18 +85,23 @@ function cookbookAuthIdentity_(identityToken, config, attempt) {
       (claims.azp !== undefined && claims.azp !== config.googleClientId) || claims.nonce !== attempt.nonce ||
       !Number.isInteger(claims.exp) || claims.exp <= seconds || !Number.isInteger(claims.iat) ||
       claims.iat > seconds + 30 || claims.iat < Math.floor(attempt.startedAt / 1000) - 60 || claims.exp <= claims.iat ||
-      typeof claims.sub !== "string" || !/^[\x21-\x7e]{1,255}$/.test(claims.sub) || claims.email_verified !== true ||
-      typeof claims.email !== "string" || claims.email.length > 254 || !/^[^@\s]+@[^@\s]+$/.test(claims.email)) return null;
-  const email = claims.email.toLowerCase();
+      typeof claims.sub !== "string" || !/^[\x21-\x7e]{1,255}$/.test(claims.sub) || claims.email_verified !== true) return null;
+  const email = cookbookMembershipEmail_(claims.email);
+  if (!email) return null;
   const authoritative = email.endsWith("@gmail.com") || (typeof claims.hd === "string" && Boolean(claims.hd));
   return {sub:claims.sub, email, authoritative};
 }
 
-function cookbookAuthActor_(identity, config) {
+function cookbookIsAdmin_(identity, config) {
   const {sub, email, authoritative} = identity;
-  const admin = config.adminSubjects.includes(sub) ||
-    (authoritative && config.adminEmails.some(entry => entry.toLowerCase() === email));
-  return {sub, email, role:admin ? "admin" : "writer"};
+  return config.adminSubjects.includes(sub) ||
+    (authoritative && config.adminEmails.some(entry => cookbookMembershipEmail_(entry) === email));
+}
+
+function cookbookAuthActor_(identity, config) {
+  const {sub, email} = identity;
+  const role = cookbookIsAdmin_(identity, config) ? "admin" : cookbookMembershipForSubject_(sub) ? "writer" : "reader";
+  return {sub, email, role};
 }
 
 function cookbookAuthCallback_(params, config) {
@@ -188,11 +193,11 @@ function cookbookAuthExchange_(code, verifier, config) {
   });
 }
 
-function cookbookAuthAuthenticate_(token, config) {
+function cookbookAuthSessionIdentity_(token, config) {
   const key = typeof token === "string" && cookbookAuthOpaqueValue.test(token) && cookbookSessionStorageKey_(token, config);
   const record = key && cookbookSessionRecord_(PropertiesService.getScriptProperties().getProperty(key));
   if (!record) throw cookbookAuthError_(401, "sessionExpired", "Sign in to the cookbook again to continue.");
-  return cookbookAuthActor_(record.identity, config);
+  return record.identity;
 }
 
 function cookbookAuthLogout_(token, config) {

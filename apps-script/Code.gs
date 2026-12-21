@@ -22,7 +22,7 @@ function cookbookConfig_() {
   };
   if (!cookbookFrontendURLPattern.test(config.frontendURL) || !cookbookScriptURLPattern.test(config.redirectUri) ||
       !/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(config.googleClientId) || !config.googleClientSecret ||
-      !cookbookAuthOpaqueValue.test(config.authKey) || !cookbookAuthOpaqueValue.test(config.exportKey) || config.authKey === config.exportKey ||
+      !cookbookAuthOpaqueValue.test(config.authKey) || (config.exportKey && (!cookbookAuthOpaqueValue.test(config.exportKey) || config.authKey === config.exportKey)) ||
       !cookbookDriveIdPattern.test(config.driveFolderId) || !cookbookDriveIdPattern.test(config.draftsFolderId) ||
       config.driveFolderId === config.draftsFolderId) {
     throw cookbookAuthError_(503, "setupRequired", "Configure the cookbook's Apps Script properties.");
@@ -110,7 +110,16 @@ function cookbookAction_(request, config) {
     case "logout": return cookbookAuthLogout_(token, config);
   }
 
-  const actor = cookbookAuthAuthenticate_(token, config);
+  const identity = cookbookAuthSessionIdentity_(token, config);
+  const actor = cookbookAuthActor_(identity, config);
+  switch (action) {
+    case "session": return {actor};
+    case "contributors": return cookbookContributors_(actor, config);
+    case "inviteContributor": return cookbookInviteContributor_(identity, request.email, config);
+    case "acceptInvite": return cookbookAcceptInvite_(identity, request.invitation, config);
+    case "removeContributor": return cookbookRemoveContributor_(identity, id, config);
+  }
+  cookbookRequireContributor_(actor);
   switch (action) {
     case "list": return AppsScriptDrive.list(actor, config);
     case "create": return cookbookAfterRecipeSave_(AppsScriptDrive.create(actor, recipe, config), actor);
