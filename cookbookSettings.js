@@ -1,4 +1,6 @@
 const CookbookSettings = (() => {
+  const inventory = typeof Inventory !== "undefined" ? Inventory :
+    typeof module !== "undefined" && module.exports ? require("./inventory.js") : null;
   const CACHE_KEY = "lecoookboook.cookbook-settings.v1";
   const CATEGORY_FALLBACK = "Uncategorized";
   const DEFAULT_CATEGORIES = ["Dinner","Breakfast","Starter","Dessert","Drink","Sauce","Bread"];
@@ -33,7 +35,7 @@ const CookbookSettings = (() => {
     return [...names.values()];
   }
   function cleanOrigin(value,known = []) {
-    if(typeof Inventory !== "undefined") return Inventory.originName(value,known);
+    if(inventory) return inventory.originName(value,known);
     return typeof value === "string" ? value.normalize("NFKC").trim().replace(/\s+/g," ") : "";
   }
   function cleanOrigins(values) {
@@ -53,8 +55,8 @@ const CookbookSettings = (() => {
   }
   function defaults() {
     const settings = baseDefaults();
-    if(typeof Inventory !== "undefined") {
-      const legacy = Inventory.getSettings().originColors;
+    if(inventory) {
+      const legacy = inventory.getSettings().originColors;
       if(object(legacy)) {
         for(const [name,color] of Object.entries(legacy)) {
           const label = cleanOrigin(name,Object.keys(settings.originColors));
@@ -93,22 +95,22 @@ const CookbookSettings = (() => {
     }
     return clone(memory);
   }
-  function set(value) {
+  function set(value,{persist=true}={}) {
     const next = normalize(value);
     const key = cacheKey();
-    localStorage.setItem(key,JSON.stringify(next));
+    if(persist) localStorage.setItem(key,JSON.stringify(next));
     memory = next;
     memoryKey = key;
     return clone(next);
   }
   function replace(value) { return set(value); }
-  function categoryName(value) {
+  function categoryName(value,settings = get()) {
     if(value === undefined || value === null || value === "") return CATEGORY_FALLBACK;
     if(typeof value === "string" && !value.trim()) return CATEGORY_FALLBACK;
     const name = cleanCategory(value);
     const key = nameKey(name);
     if(key === nameKey(CATEGORY_FALLBACK)) return CATEGORY_FALLBACK;
-    return get().categories.find(label => nameKey(label) === key) || name;
+    return settings.categories.find(label => nameKey(label) === key) || name;
   }
   function categories(recipes = []) {
     const names = new Map(get().categories.map(name => [nameKey(name),name]));
@@ -119,10 +121,10 @@ const CookbookSettings = (() => {
     }
     return [...names.values(),CATEGORY_FALLBACK];
   }
-  function normalizeRecipe(recipe) {
+  function normalizeRecipe(recipe,settings) {
     if(!object(recipe)) throw new TypeError("A recipe must be a JSON object.");
     const version = Number.isSafeInteger(recipe.schema_version) && recipe.schema_version > 3 ? recipe.schema_version : 3;
-    return {...clone(recipe),schema_version:version,category:categoryName(recipe.category)};
+    return {...clone(recipe),schema_version:version,category:categoryName(recipe.category,settings)};
   }
   function withOrigin(settings,value) {
     const next = normalize(settings);
@@ -140,3 +142,5 @@ const CookbookSettings = (() => {
   }
   return {get,set,replace,normalize,defaults,categories,categoryName,normalizeRecipe,withOrigin,registerOrigin,cacheKey};
 })();
+
+if (typeof module !== "undefined" && module.exports) module.exports = CookbookSettings;

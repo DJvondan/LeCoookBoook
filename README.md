@@ -1,6 +1,6 @@
 # Le CoookBoook
 
-Static recipe app with optional Google Drive sync.
+Static recipe app with optional Google Drive storage and a server-managed Google sign-in mode.
 
 Run the regression tests with `node --test` on Node.js 22 or newer. The Drive tests use a fake service and never access a Google account. GitHub Actions also runs the tests on pushes and pull requests.
 
@@ -8,9 +8,9 @@ Recipes are grouped by category on the dashboard and can be filtered by category
 
 In the recipe editor, **Card emoji → Choose emoji** opens the full picker with search, categories, and skin-tone choices. The picker and emoji data are bundled locally; **Use default** clears a custom choice. Ratings are managed on the recipe detail page, and editing a recipe preserves its existing rating.
 
-Select **Spicy** in the editor to add a chilli to the recipe card. The connected cookbook owner can also mark **Human-written or tested** to show a person on the card. That marker stays with the recipe when other authors edit it.
+Select **Spicy** in the editor to add a chilli to the recipe card. A cookbook administrator in server-managed mode, or the Drive folder owner in legacy mode, can mark **Human-written or tested** to show a person on the card. That marker stays with the recipe when other authors edit it.
 
-Select one of the five stars on a recipe to save its rating. Stars fill from the left. Any cookbook viewer can rate shared recipes. The recipe author and the owner of the configured Google Drive folder can edit or delete them. Arrow keys, Home, and End also select a rating. Each recipe stores the last saved rating. Connected shared recipes save the rating to Drive, while disconnected ratings and device-only recipes stay in this browser. Rating saves preserve the recipe's author, ingredients, sections, and photos. Failed saves restore the previous stars.
+Select one of the five stars on a recipe to save its rating. Stars fill from the left. In server-managed mode, admins can rate all shared recipes, writers can rate their own, and readers see the saved rating. The legacy direct Drive connection allows any connected viewer to rate. Arrow keys, Home, and End also select a rating. Each recipe stores the last saved rating. Connected shared recipes save the rating to Drive. Disconnected ratings and device-only recipes stay in this browser. Rating saves preserve the recipe's author, ingredients, sections, and photos. Failed saves restore the previous stars.
 
 Use **Section (optional)** on ingredient and step rows to name components such as Sauce or Toppings, or timing groups such as Day before and Cooking. The recipe view groups ingredients with the same section title and keeps their order within that section. The cooking prep checklist groups adjacent rows with the same title, and the recipe and cooking mode follow the written order of steps. Suggestions reuse titles already entered in the recipe. Recipes without sections retain their usual layout.
 
@@ -28,7 +28,7 @@ Category, Cuisine, and Meat support multiple selections. Recipes can match any s
 
 Selecting **Vegetarian** also checks **Vegan** by default. You can then adjust either checkbox independently: Vegetarian alone shows Vegetarian recipes, and Vegan alone shows Vegan recipes. Cards and recipe details display only the saved classification (**Vegan** for Vegan recipes), while vegetarian search still includes Vegan recipes.
 
-Connect as the owner of the configured Google Drive folder to manage shared categories and cuisine colors in **Settings → Cookbook**. These settings live in the folder's `cookbook-settings.json` file. New cuisines receive a saved palette color. The shared cache is scoped to the configured folder, and connected saves check for conflicting remote changes before writing. **Your preferences** keeps theme, background appearance, default servings, and default units personal to this browser.
+Manage shared categories and cuisine colors in **Settings → Cookbook** as a cookbook administrator in server-managed mode, or as the Drive folder owner in legacy mode. These settings live in the folder's `cookbook-settings.json` file. New cuisines receive a saved palette color. Connected saves check for conflicting remote changes before writing. **Your preferences** keeps theme, background appearance, default servings, and default units personal to this browser.
 
 Enter any nonnegative whole-number pot count in the recipe editor or import. New import prompts use `cuisine`, and older JSON with `origin` still imports.
 
@@ -62,7 +62,7 @@ The bottom-left version badge identifies the loaded build. Local source shows `v
 
 This repository includes a GitHub Actions workflow at `.github/workflows/static.yml` that deploys the site on every push to `main`.
 
-Before uploading the site, the workflow runs `node scripts/stamp-version.cjs` to generate `version.js` from the workflow run number and commit SHA. Every push starts a new run, so the version advances automatically; manual deployments also advance it. Matching cache versions are applied to local scripts and styles. Reload an open tab to load a newer build. Workflow reruns keep their version number and use a separate attempt cache key.
+Before uploading the site, the workflow runs the Node.js tests, stamps the build version, and stages the browser files with `node scripts/stage-pages.cjs _site`. The public artifact contains only frontend scripts, styles, and assets. The version advances on each production deployment. Matching cache versions are applied to local scripts and styles. Reload an open tab to load a newer build. Workflow reruns keep their version number and use a separate attempt cache key.
 
 ### 1) Push this project to GitHub
 
@@ -79,7 +79,19 @@ After your next push, the site will be published at:
 
 - `https://<your-github-username>.github.io/<your-repo-name>/`
 
-## Google OAuth + Drive setup for production
+## Public cookbook with Apps Script
+
+The [Apps Script deployment guide](docs/apps-script.md) connects the existing Drive folder to GitHub Pages. Anyone can browse the published recipes and compressed photos, use the shopping list, and cook step by step. Google sign-in is for contributions, which an administrator reviews before publication.
+
+## Server-managed Google sign-in and Drive
+
+With `PUBLIC_COOKBOOK=true` on the server, the shared recipes and photos load for everyone when they open the site. Visitors can browse, cook, and build shopping lists right away. **Add Recipe** prompts for Google sign-in when needed, and only approved writers and admins can save to the shared cookbook. The source Drive folder stays private.
+
+Follow the [Google sign-in and Drive setup guide](docs/google-auth-drive.md) to configure the visitor and storage projects, deploy the backend, validate Drive operations, and test with Safari on an iPad. Set `googleAuthBackendUrl` in `config.js` only after staging succeeds. Until then, the current **Connect Drive** flow remains active.
+
+For deployment, follow the [staging and production rollout](docs/google-auth-drive.md#staging-and-production-rollout). It includes the isolated preview build, Linux service configuration, HTTPS checks, and cutover steps.
+
+## Legacy direct Drive setup during migration
 
 Because this app uses Google OAuth in the browser, it must run on an HTTP(S) origin (not `file://`).
 

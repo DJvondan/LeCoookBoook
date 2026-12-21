@@ -7,17 +7,19 @@ const {runInNewContext}=require("node:vm");
 const source=readFileSync(join(__dirname,"..","app.js"),"utf8");
 const formsSource=readFileSync(join(__dirname,"..","forms.js"),"utf8");
 const exposed=source.replace("return {init,toast};",`return {
-  renderRecipeRating,bindRecipeRating,setRatingControls,bindDevRefresh,applyCookingTextColors,bindPermanentIngredients,
+  renderRecipeRating,bindRecipeRating,setRatingControls,bindDevRefresh,applyCookingTextColors,bindPermanentIngredients,bindGlobal,
   configure(options) {
     if(Object.hasOwn(options,"recipes")) recipes=options.recipes;
     if(Object.hasOwn(options,"connected")) driveConnected=options.connected;
     if(Object.hasOwn(options,"connecting")) connectingDrive=options.connecting;
+    if(Object.hasOwn(options,"leavingForGoogle")) leavingForGoogle=options.leavingForGoogle;
     if(Object.hasOwn(options,"saving")) savingSettings=options.saving;
     if(Object.hasOwn(options,"refreshing")) refreshingApp=options.refreshing;
     if(Object.hasOwn(options,"pending")) { pendingRatings.clear(); options.pending.forEach(id=>pendingRatings.add(id)); }
   },
   records:()=>recipes,
-  state:()=>({refreshing:refreshingApp,pending:[...pendingRatings]})
+  state:()=>({refreshing:refreshingApp,pending:[...pendingRatings]}),
+  connecting:()=>connectingDrive
 };`);
 assert.notEqual(exposed,source);
 const plain=value=>JSON.parse(JSON.stringify(value));
@@ -35,6 +37,7 @@ function controls(options={}) {
   const styles=new Map();
   const document={
     getElementById:id=>elements.get(id)??null,activeElement:null,
+    addEventListener(){},
     documentElement:{style:{setProperty:(name,value)=>styles.set(name,value),removeProperty:name=>styles.delete(name)}}
   };
   function node(id="") {
@@ -69,8 +72,9 @@ function controls(options={}) {
   devStatus.hidden=true;
   const location={hash:options.hash??"#/recipe/soup",replace:url=>navigations.push(url)};
   const initial=options.recipes??[recipe()];
+  const browserEvents=new Map();
   const api=runInNewContext(formsSource+"\n"+exposed+"\nApp;",{
-    document,location,Error,setTimeout:()=>0,window:{addEventListener(){}},
+    document,location,Error,setTimeout:()=>0,window:{addEventListener(name,listener){browserEvents.set(name,listener);}},
     RecipeService:{
       canModifyRecipe:()=>false,
       async rate(id,rating) {writes.push({id,rating});return options.rate?await options.rate(id,rating):{...initial.find(item=>item.id===id),rating};}
@@ -95,13 +99,24 @@ function controls(options={}) {
   mountRating(initial[0]);
   api.bindDevRefresh();
   return {
-    api,document,location,messages,writes,refreshes,navigations,app,devButton,devStatus,mountRating,styles,node,
+    api,document,location,messages,writes,refreshes,navigations,app,devButton,devStatus,mountRating,styles,node,browserEvents,
     get group(){return group;},get buttons(){return buttons;},
     element:id=>elements.get(id),
     filled:()=>buttons.filter(button=>button.dataset.filled==="true").length,
     checked:()=>buttons.filter(button=>button.getAttribute("aria-checked")==="true").map(button=>Number(button.dataset.rating))
   };
 }
+
+test("returning from Google through the browser back-forward cache re-enables sign-in",()=>{
+  const {api,node,browserEvents}=controls();
+  const button=node("drive-auth");
+  button.disabled=true;
+  api.configure({connecting:true,leavingForGoogle:true});
+  api.bindGlobal();
+  browserEvents.get("pageshow")({persisted:true});
+  assert.equal(api.connecting(),false);
+  assert.equal(button.disabled,false);
+});
 
 test("cooking color settings apply separate overrides and reset to theme defaults",()=>{
   const {api,styles}=controls();

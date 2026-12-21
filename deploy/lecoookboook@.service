@@ -1,0 +1,17 @@
+[Unit]
+Description=LeCoookBoook backend (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+WorkingDirectory=/opt/lecoookboook/%i
+EnvironmentFile=/etc/lecoookboook/%i.env
+LoadCredential=backend-secrets.env:/etc/lecoookboook/%i.secrets
+ExecStart=/usr/bin/node --env-file=%d/backend-secrets.env /opt/lecoookboook/%i/backend/server.mjs
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

@@ -186,3 +186,5 @@ const Inventory = (() => {
     getSettings,saveSettings,originKey,originName,originColors,registerOrigin
   };
 })();
+
+if (typeof module !== "undefined" && module.exports) module.exports = Inventory;

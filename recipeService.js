@@ -1,6 +1,7 @@
 const RecipeService = (() => {
   const CACHE_KEY = "lecoookboook.recipes.v1";
   const LOCAL_RECIPES_KEY = "lecoookboook.local-recipes.v1";
+  const MANAGED_LOCAL_KEY = "lecoookboook.managed-local-recipes.v1";
   const SETTINGS_FILE = "cookbook-settings.json";
   const FOLDER_TYPE = "application/vnd.google-apps.folder";
   const DRIVE_REQUEST_TIMEOUT = 60000;
@@ -15,6 +16,13 @@ const RecipeService = (() => {
   const imageURLs = new Map();
   const backgroundImageURLs = new Map(), backgroundLoads = new Map();
   let driveSession = 0;
+  let managedSession = null;
+  let managedRecipes = [];
+  let publishedPhotos = new Map();
+
+  function readOnlyCatalog() { return window.LECOOOKBOOOK_CONFIG?.appsScriptCatalogMode==="read-only"; }
+  function appsScriptMode() { return readOnlyCatalog()||Boolean(window.LECOOOKBOOOK_CONFIG?.appsScriptUrl); }
+  function managedMode() { return appsScriptMode()||Boolean(window.LECOOOKBOOOK_CONFIG?.googleAuthBackendUrl); }
 
   const seed = [
     {id:"seed-chicken-curry",title:"Chicken Curry",origin:"India",cook_time:45,servings:4,rating:5,meat_type:"Poultry",pot_count:1,
@@ -60,7 +68,23 @@ const RecipeService = (() => {
       return Array.isArray(cached)?cached:null;
     } catch { return null; }
   }
-  function getCache() { return (readCache()||seed).map(recipe=>CookbookSettings.normalizeRecipe(recipe)); }
+  function managedLocalRecipes() {
+    try {
+      const saved=JSON.parse(localStorage.getItem(MANAGED_LOCAL_KEY));
+      if(Array.isArray(saved)) return saved;
+    } catch { /* Known device-only recipes may still be in the legacy cache. */ }
+    const local=localRecipeState();
+    return (readCache()||[]).filter(recipe=>local.ids.has(recipe.id));
+  }
+  function getCache() {
+    if(managedMode()) {
+      const local=managedLocalRecipes();
+      const sharedIds=new Set(managedRecipes.map(recipe=>recipe.id));
+      const recipes=[...local.filter(recipe=>!sharedIds.has(recipe.id)),...managedRecipes];
+      return recipes.map(recipe=>CookbookSettings.normalizeRecipe(recipe));
+    }
+    return (readCache()||seed).map(recipe=>CookbookSettings.normalizeRecipe(recipe));
+  }
   function setCache(recipes) { localStorage.setItem(CACHE_KEY,JSON.stringify(recipes)); }
   function localRecipeState() {
     try {
@@ -72,6 +96,7 @@ const RecipeService = (() => {
     localStorage.setItem(LOCAL_RECIPES_KEY,JSON.stringify({ids:[...state.ids],reconciled:state.reconciled}));
   }
   async function list() {
+    if(managedMode()) return listManaged();
     if(!token) return getCache();
     const shared=await listFromDrive();
     const state=localRecipeState();
@@ -107,6 +132,7 @@ const RecipeService = (() => {
     else delete recipe.human;
   }
   async function save(recipe) {
+    if(managedMode()) return saveManaged(recipe);
     const shared=Boolean(token);
     const existing=getCache().find(item=>item.id===recipe.id);
     const requestedHuman=Object.hasOwn(recipe,"human")?recipe.human:undefined;
@@ -147,6 +173,15 @@ const RecipeService = (() => {
   async function rate(id,rating) {
     if(typeof id!=="string"||!id.trim()) throw new TypeError("Choose a recipe to rate.");
     if(!Number.isInteger(rating)||rating<1||rating>5) throw new RangeError("Choose a whole number from 1 to 5 stars.");
+    if(managedMode()) {
+      const existing=getCache().find(recipe=>recipe.id===id);
+      if(!existing) throw recipeNotFoundError();
+      if(!canRateRecipe(existing)) throw recipePermissionError("rate");
+      if(managedRecipes.some(recipe=>recipe.id===id)) {
+        return updateManagedRecipe(await managedRequest(`${managedRecipePath(id)}/rating`,{method:"PATCH",body:{rating}}));
+      }
+      return saveManaged({...existing,rating},{local:true});
+    }
     const session=driveSession,sessionToken=token,sessionRoot=rootFolderId;
     const shared=Boolean(sessionToken)&&!localRecipeState().ids.has(id);
     const assertSession=savedRecipe=>{
@@ -196,6 +231,22 @@ const RecipeService = (() => {
     return updated;
   }
   async function remove(id) {
+    if(managedMode()) {
+      const existing=getCache().find(recipe=>recipe.id===id);
+      if(!existing) throw recipeNotFoundError();
+      if(!canModifyRecipe(existing)) throw recipePermissionError("delete");
+      let restored;
+      if(managedRecipes.some(recipe=>recipe.id===id)) {
+        const result=await managedRequest(managedRecipePath(id),{method:"DELETE"});
+        managedRecipes=managedRecipes.filter(recipe=>recipe.id!==id);
+        if(appsScriptMode()&&result?.recipe) restored=updateManagedRecipe(result.recipe);
+      }
+      const local=managedLocalRecipes();
+      if(local.some(recipe=>recipe.id===id)) localStorage.setItem(MANAGED_LOCAL_KEY,JSON.stringify(local.filter(recipe=>recipe.id!==id)));
+      releaseRecipeImages(id);
+      if(restored) await loadManagedRecipeImages([restored]);
+      return restored;
+    }
     if(token) await deleteFromDrive(id);
     releaseRecipeImages(id);
     setCache(getCache().filter(r=>r.id!==id));
@@ -236,11 +287,27 @@ const RecipeService = (() => {
     ownsCookbook=false;
     settingsFileId=null;
     settingsBaseline=null;
+    managedSession=null;
+    managedRecipes=[];
+    publishedPhotos.clear();
     for (const id of imageURLs.keys()) releaseRecipeImages(id);
     releaseBackgroundImage();
   }
+  function publicPhoto(recipe,path) {
+    return recipe&&!recipe.pending ? publishedPhotos.get(JSON.stringify([recipe.id,path])) : "";
+  }
   function imageSource(recipeId, path) {
-    return imageURLs.get(recipeId)?.get(path) || "";
+    const source=imageURLs.get(recipeId)?.get(path);
+    if(source) return source;
+    if(!managedSession) {
+      const recipe=managedRecipes.find(item=>item.id===recipeId);
+      if(recipe?.image_paths?.includes(path)) {
+        if(appsScriptMode()) return CookbookConnection.catalogPhoto(path);
+        if(managedImageName(path)) return CookbookConnection.endpoint(managedImagePath(recipeId,path));
+      }
+    }
+    if(appsScriptMode()&&managedSession) return publicPhoto(managedRecipes.find(item=>item.id===recipeId),path)||"";
+    return "";
   }
   function releaseRecipeImages(recipeId) {
     for (const url of imageURLs.get(recipeId)?.values() || []) URL.revokeObjectURL(url);
@@ -296,6 +363,12 @@ const RecipeService = (() => {
     return getCookbookSettings();
   }
   async function saveCookbookSettings(draft) {
+    if(managedMode()) {
+      if(!canManageCookbook()) throw cookbookOwnerError("Only a cookbook administrator can change shared settings.");
+      const settings=await managedRequest("/api/settings",{method:"PUT",body:{draft:CookbookSettings.normalize(draft,{strict:true}),baseline:settingsBaseline}});
+      applyManagedSettings(settings);
+      return getCookbookSettings();
+    }
     const session=driveSession;
     if(!await verifyCookbookOwnership()) {
       throw cookbookOwnerError("Only the owner of the configured Google Drive folder can change shared cookbook settings.");
@@ -521,6 +594,7 @@ const RecipeService = (() => {
     throw error;
   }
   function canManageCookbook() {
+    if(managedMode()) return managedSession?.actor.role==="admin";
     return Boolean(token&&rootFolderId&&ownsCookbook);
   }
   async function verifyCookbookOwnership() {
@@ -547,13 +621,24 @@ const RecipeService = (() => {
     return cookbookOwnerError("Only the owner of the configured Google Drive folder can change the Human marker.");
   }
   function isRecipeAuthor(recipe) {
+    if(managedMode()) return managedSession?.actor.role==="writer"&&canModifyRecipe(recipe);
     if(!token) return true;
     if(!recipe?.author) return true;
     return Boolean(currentAuthor&&recipe.author===currentAuthor);
   }
   function canModifyRecipe(recipe) {
+    if(readOnlyCatalog()) return false;
+    if(managedMode()) {
+      const shared=managedRecipes.find(item=>item.id===recipe?.id);
+      if(shared) return canCreateRecipe()&&shared.canModify===true;
+      return canCreateRecipe()||(!managedSession&&managedLocalRecipes().some(item=>item.id===recipe?.id));
+    }
     return canManageCookbook()||isRecipeAuthor(recipe);
   }
+  function canCreateRecipe() {
+    return !readOnlyCatalog()&&(!managedMode()||["writer","admin"].includes(managedSession?.actor.role));
+  }
+  function canRateRecipe(recipe) { return !managedMode()||canModifyRecipe(recipe); }
   async function withRecipeAuthor(recipe,existing,verifiedOwner) {
     const author=existing?.author;
     const needsOwner=existing&&(!isRecipeAuthor(existing)||(recipe.author&&recipe.author!==currentAuthor&&recipe.author!==author));
@@ -672,6 +757,7 @@ const RecipeService = (() => {
   }
   async function loadAppBackgroundImage(file) {
     const filename=backgroundFilename(file);
+    if(managedSession) return managedImage(filename,`/api/background?${new URLSearchParams({name:filename})}`);
     if(!filename||!token||!rootFolderId) return "";
     if(backgroundImageURLs.has(filename)) return backgroundImageURLs.get(filename);
     if(backgroundLoads.has(filename)) return backgroundLoads.get(filename);
@@ -737,9 +823,134 @@ const RecipeService = (() => {
     assertDriveSession(session);
     return driveJson(`files/${encodeURIComponent(id)}?supportsAllDrives=true`,{method:"PATCH",body:{trashed:true}});
   }
+  function managedRecipePath(id) { return `/api/recipes/${encodeURIComponent(id)}`; }
+  function managedImagePath(id,name) {
+    return `${managedRecipePath(id)}/image?${new URLSearchParams({name})}`;
+  }
+  function managedImageName(path) {
+    return typeof path==="string"&&/^[^/:\\]+\.(?:webp|png|jpe?g|gif|avif)$/i.test(path);
+  }
+  async function managedRequest(path,options) {
+    const session=driveSession;
+    const result=await CookbookConnection.request(path,{...options,token:managedSession?.token});
+    assertDriveSession(session);
+    return result;
+  }
+  function applyManagedSettings(settings) {
+    const checked=CookbookSettings.normalize(settings,{strict:true});
+    CookbookSettings.set(checked,{persist:Boolean(managedSession)});
+    settingsBaseline=checked;
+  }
+  async function initManaged(session=null) {
+    disconnectDrive();
+    managedSession=readOnlyCatalog()?null:session;
+    const connection=driveSession;
+    try { return await listManaged(); }
+    catch(error) {
+      if(connection===driveSession) disconnectDrive();
+      throw error;
+    }
+  }
+  async function listManaged() {
+    const session=driveSession;
+    const publicCatalog=appsScriptMode()&&managedSession?CookbookConnection.loadPublicCatalog().catch(()=>null):null;
+    const [{recipes,settings},snapshot]=await Promise.all([managedRequest("/api/cookbook"),publicCatalog]);
+    assertDriveSession(session);
+    if(Array.isArray(snapshot?.photos)) {
+      publishedPhotos=new Map(snapshot.photos.flatMap(photo=>{
+        const source=CookbookConnection.catalogPhoto(photo?.path);
+        return source&&typeof photo.recipeId==="string"&&managedImageName(photo.name)
+          ? [[JSON.stringify([photo.recipeId,photo.name]),source]] : [];
+      }));
+    }
+    applyManagedSettings(settings);
+    managedRecipes=recipes.map(recipe=>CookbookSettings.normalizeRecipe(recipe));
+    if(managedSession) await loadManagedRecipeImages(managedRecipes);
+    assertDriveSession(session);
+    return getCache();
+  }
+  function updateManagedRecipe(recipe) {
+    const updated=CookbookSettings.normalizeRecipe(recipe);
+    managedRecipes=[updated,...managedRecipes.filter(item=>item.id!==updated.id)];
+    return updated;
+  }
+  async function publishRecipe(recipe) {
+    if(!appsScriptMode()||!canManageCookbook()||!recipe.pending||typeof recipe.pendingRevision!=="string") {
+      throw recipePermissionError("publish");
+    }
+    const result=await managedRequest(`${managedRecipePath(recipe.id)}/publish`,{method:"POST",body:{revision:recipe.pendingRevision}});
+    return updateManagedRecipe(result);
+  }
+  async function saveManaged(recipe,{local=false}={}) {
+    const existing=getCache().find(item=>item.id===recipe.id);
+    if(existing?!canModifyRecipe(existing):!canCreateRecipe()) throw recipePermissionError("save");
+    const merged=mergeRecipe(existing,recipe);
+    if(!managedSession||local) {
+      if(changesHumanMarker(recipe.human,existing)) throw humanMarkerPermissionError();
+      preserveHumanMarker(merged,existing);
+      const updated=CookbookSettings.normalizeRecipe(merged);
+      localStorage.setItem(MANAGED_LOCAL_KEY,JSON.stringify([updated,...managedLocalRecipes().filter(item=>item.id!==updated.id)]));
+      return updated;
+    }
+    const creating=!managedRecipes.some(item=>item.id===recipe.id);
+    const path=creating?"/api/recipes":managedRecipePath(recipe.id);
+    const session=driveSession;
+    let updated;
+    try { updated=updateManagedRecipe(await managedRequest(path,{method:creating?"POST":"PUT",body:CookbookSettings.normalizeRecipe(merged)})); }
+    catch(error) {
+      if(session===driveSession&&error.savedRecipe) error.savedRecipe=updateManagedRecipe(error.savedRecipe);
+      throw error;
+    }
+    const localRecipes=managedLocalRecipes();
+    if(localRecipes.some(item=>item.id===updated.id)) {
+      try { localStorage.setItem(MANAGED_LOCAL_KEY,JSON.stringify(localRecipes.filter(item=>item.id!==updated.id))); }
+      catch(cause) { throw Object.assign(new Error("The recipe was saved, but its device-only copy could not be removed."),{recipeSaved:true,savedRecipe:updated,reason:"recipeCacheWriteFailed",cause}); }
+    }
+    await loadManagedRecipeImages([updated]);
+    assertDriveSession(session,updated);
+    return updated;
+  }
+  async function loadManagedRecipeImages(recipes) {
+    const session=driveSession;
+    const albums=recipes.map(recipe=>({recipe,images:new Map()}));
+    const requests=albums.flatMap(({recipe,images})=>[...new Set(recipe.image_paths||[])]
+      .filter(name=>managedImageName(name)&&!publicPhoto(recipe,name))
+      .map(name=>({id:recipe.id,name,images})));
+    const batchSize=appsScriptMode()?4:Math.max(1,requests.length);
+    for(let start=0;start<requests.length&&session===driveSession;start+=batchSize) {
+      await Promise.allSettled(requests.slice(start,start+batchSize).map(async ({id,name,images})=>{
+        const blob=await managedRequest(managedImagePath(id,name),{binary:true});
+        if(blob.type.startsWith("image/")&&blob.type!=="image/svg+xml") images.set(name,URL.createObjectURL(blob));
+      }));
+    }
+    for(const {recipe,images} of albums) {
+      if(session!==driveSession) {
+        for(const url of images.values()) URL.revokeObjectURL(url);
+      } else {
+        releaseRecipeImages(recipe.id);
+        imageURLs.set(recipe.id,images);
+      }
+    }
+  }
+  function managedImage(name,path) {
+    if(!name) return "";
+    if(backgroundImageURLs.has(name)) return backgroundImageURLs.get(name);
+    if(backgroundLoads.has(name)) return backgroundLoads.get(name);
+    const session=driveSession;
+    const pending=managedRequest(path,{binary:true}).then(blob=>{
+      if(session!==driveSession||!blob.size||!blob.type.startsWith("image/")||blob.type==="image/svg+xml") return "";
+      const source=URL.createObjectURL(blob);
+      backgroundImageURLs.set(name,source);
+      return source;
+    }).catch(error=>{ if(error.status===404) return ""; throw error; }).finally(()=>{
+      if(backgroundLoads.get(name)===pending) backgroundLoads.delete(name);
+    });
+    backgroundLoads.set(name,pending);
+    return pending;
+  }
   return {
-    list,save,rate,remove,initDrive,disconnectDrive,getCache,imageSource,
-    isRecipeAuthor,canModifyRecipe,canManageCookbook,getAuthor:()=>currentAuthor,loadAppBackgroundImage,appBackgroundImageSource,
+    list,save,rate,remove,publishRecipe,initDrive,initManaged,disconnectDrive,getCache,imageSource,
+    isRecipeAuthor,canModifyRecipe,canCreateRecipe,canRateRecipe,canManageCookbook,getAuthor:()=>managedSession?.actor.email||currentAuthor,loadAppBackgroundImage,appBackgroundImageSource,
     getCookbookSettings,saveCookbookSettings
   };
 })();
