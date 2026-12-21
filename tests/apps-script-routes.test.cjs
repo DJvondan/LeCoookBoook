@@ -4,13 +4,14 @@ const {join} = require("node:path");
 const {test} = require("node:test");
 const {runInNewContext} = require("node:vm");
 
-const source = readFileSync(join(__dirname,"../apps-script/Code.gs"),"utf8");
+const source = ["Code.gs","Members.gs"].map(file=>readFileSync(join(__dirname,"../apps-script",file),"utf8")).join("\n");
 const frontend = "https://justusvh.github.io/LeCoookBoook/";
 const scriptURL = "https://script.google.com/macros/s/mock_id/exec";
 const code = "c".repeat(43), token = "t".repeat(43), exportKey = "e".repeat(43), revision = "r".repeat(43);
 
 function routes(t, role = "writer", exportOnly = false) {
   const user = {sub:"verified-subject",email:"cook@gmail.com",role};
+  const identity = {sub:user.sub,email:user.email,authoritative:true};
   const drive = {
     list:t.mock.fn(()=>({recipes:[]})),
     create:t.mock.fn((_actor, recipe)=>recipe),
@@ -52,10 +53,16 @@ function routes(t, role = "writer", exportOnly = false) {
       assert.ok(config.authKey);
       return {actor:user,token,expiresAt:Date.now()+1000};
     }),
-    cookbookAuthAuthenticate_:t.mock.fn(value => {
+    cookbookAuthSessionIdentity_:t.mock.fn(value => {
       if (value !== token) throw Object.assign(new Error("Sign in again."),{status:401,reason:"sessionExpired"});
+      return identity;
+    }),
+    cookbookAuthActor_:t.mock.fn(value => {
+      assert.equal(value,identity);
       return user;
     }),
+    cookbookAuthWithLock_:operation=>operation(),
+    cookbookIsAdmin_:()=>role === "admin",
     cookbookAuthLogout_:t.mock.fn(),
     requestCookbookPublication_:publish,
     AppsScriptDrive:drive
@@ -113,7 +120,22 @@ test("export keys come from POST bodies and work independently of contributor si
   const [config, ...args] = drive.exportPhoto.mock.calls[0].arguments;
   assert.equal(config.driveFolderId,"public-folder");
   assert.deepEqual(args,["recipe","photo.jpg",revision]);
-  assert.equal(fake.cookbookAuthAuthenticate_.mock.callCount(),0);
+  assert.equal(fake.cookbookAuthSessionIdentity_.mock.callCount(),0);
+});
+
+test("a signed-in reader can check their role but cannot access private Drive or the contributor list", t => {
+  const {post,drive,user} = routes(t,"reader");
+  assert.equal(post({action:"session"}).status,401);
+  assert.deepEqual(post({action:"session",token}).data,{actor:user});
+  for (const action of ["list","create","update","rate","remove","image","background","getSettings","settings","publish","contributors"]) {
+    const result = post({action,token,role:"admin",sub:"forged"});
+    assert.equal(result.reason,"contributorRequired",action);
+  }
+  assert.equal(post({action:"inviteContributor",token,email:"friend@gmail.com",role:"admin"}).reason,"contributorRequired");
+  assert.equal(post({action:"removeContributor",token,id:revision}).reason,"cookbookAdminRequired");
+  assert.equal(post({action:"acceptInvite",invitation:revision}).status,401);
+  assert.equal(post({action:"acceptInvite",token,invitation:"missing"}).reason,"inviteUnavailable");
+  assert.ok(Object.values(drive).every(method=>method.mock.callCount()===0));
 });
 
 test("publication runs after successful public writes only and a dispatch failure leaves the save successful", t => {

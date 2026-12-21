@@ -5,7 +5,7 @@ const {join} = require("node:path");
 const {test} = require("node:test");
 const {runInNewContext} = require("node:vm");
 
-const source = readFileSync(join(__dirname,"..","apps-script","Auth.gs"),"utf8");
+const source = ["Auth.gs","Members.gs"].map(file=>readFileSync(join(__dirname,"..","apps-script",file),"utf8")).join("\n");
 const config = {googleClientId:"cookbook-client",googleClientSecret:"mock-secret",redirectUri:"https://script.google.com/macros/s/abc/exec",
   authKey:randomBytes(32).toString("base64url"), adminEmails:["admin@gmail.com","person@external.example"],adminSubjects:[]};
 const challengeFor = verifier => createHash("sha256").update(verifier).digest("base64url");
@@ -16,7 +16,14 @@ function fixture() {
   let timestamp = 1780000000000, provider, acquired = false;
   const clock = class extends Date { static now() { return timestamp; } };
   const scriptCache = {get:key=>cache.get(key)??null,put:(key,value)=>cache.set(key,value),remove:key=>cache.delete(key)};
-  const boot = () => runInNewContext(`${source}\n({start:cookbookAuthStart_,callback:cookbookAuthCallback_,exchange:cookbookAuthExchange_,authenticate:cookbookAuthAuthenticate_,logout:cookbookAuthLogout_})`,{
+  const boot = () => runInNewContext(`${source}
+    ({
+      start:cookbookAuthStart_, callback:cookbookAuthCallback_, exchange:cookbookAuthExchange_,
+      authenticate:(token, config)=>cookbookAuthActor_(cookbookAuthSessionIdentity_(token, config), config),
+      identity:cookbookAuthSessionIdentity_, logout:cookbookAuthLogout_,
+      contributors:cookbookContributors_, invite:cookbookInviteContributor_, accept:cookbookAcceptInvite_,
+      remove:cookbookRemoveContributor_
+    })`,{
     Date:clock,
     Utilities:{getUuid:randomUUID, Charset:{UTF_8:"utf8"}, DigestAlgorithm:{SHA_256:"sha256"},
       base64EncodeWebSafe:value=>Buffer.from(value).toString("base64url"),base64DecodeWebSafe:value=>Buffer.from(value,"base64url"),
@@ -28,6 +35,7 @@ function fixture() {
       getProperty:key=>properties.get(key)??null,
       getProperties:()=>Object.fromEntries(properties),
       setProperty:(key,value)=>properties.set(key,value),
+      setProperties:values=>Object.entries(values).forEach(([key,value])=>properties.set(key,value)),
       deleteProperty:key=>properties.delete(key)
     })},
     LockService:{getScriptLock:()=>({tryLock(){ if (acquired) return false; acquired=true; return true; },releaseLock(){ acquired=false; }})},
@@ -58,7 +66,7 @@ function fixture() {
   return {api,start,selectProvider,signIn,calls,properties,boot,resetCache:()=>cache.clear(),advance:ms=>{timestamp+=ms;}};
 }
 
-test("redirect-only sign-in requests identity scopes, exchanges at Google's TLS endpoint and gives unlisted Google accounts contributor access",()=>{
+test("redirect-only sign-in requests identity scopes, exchanges at Google's TLS endpoint and gives unlisted Google accounts reader access",()=>{
   const {api,start,selectProvider,calls}=fixture();
   const attempt=start();
   assert.equal(attempt.url.origin,"https://accounts.google.com");
@@ -71,7 +79,7 @@ test("redirect-only sign-in requests identity scopes, exchanges at Google's TLS 
   selectProvider(attempt);
   const {code}=api.callback({state:attempt.state,code:"google-code"},config);
   const session=api.exchange(code,attempt.verifier,config);
-  assert.deepEqual(copy(session.actor),{sub:"google-subject",email:"ordinary@gmail.com",role:"writer"});
+  assert.deepEqual(copy(session.actor),{sub:"google-subject",email:"ordinary@gmail.com",role:"reader"});
   assert.deepEqual(copy(api.authenticate(session.token,config)),copy(session.actor));
   assert.deepEqual(Object.keys(session).sort(),["actor","expiresAt","token"]);
   assert.equal(calls[0].url,"https://oauth2.googleapis.com/token");
@@ -121,10 +129,10 @@ test("consent denial, provider failure, and expiring records leave no assumed si
 
 test("admin roles require trusted Gmail or Workspace email or an exact authorized subject",()=>{
   const {signIn}=fixture();
-  assert.equal(signIn({email:"WRITER@gmail.com"}).actor.role,"writer");
+  assert.equal(signIn({email:"WRITER@gmail.com"}).actor.role,"reader");
   assert.equal(signIn({email:"admin@gmail.com",role:"reader"}).actor.role,"admin");
-  assert.equal(signIn({email:"unlisted@gmail.com",role:"admin"}).actor.role,"writer");
-  assert.equal(signIn({email:"person@external.example"}).actor.role,"writer");
+  assert.equal(signIn({email:"unlisted@gmail.com",role:"admin"}).actor.role,"reader");
+  assert.equal(signIn({email:"person@external.example"}).actor.role,"reader");
   assert.equal(signIn({email:"person@external.example",hd:"external.example"}).actor.role,"admin");
   assert.equal(signIn({email:"person@external.example"},{...config,adminSubjects:["google-subject"]}).actor.role,"admin");
 });
@@ -152,7 +160,7 @@ test("seven-day sessions survive execution and cache replacement, obey current r
   advance(6 * 24 * 60 * 60000);
   const updatedScript=boot();
   assert.equal(updatedScript.authenticate(token,config).role,"admin");
-  assert.equal(updatedScript.authenticate(token,{...config,adminEmails:[]}).role,"writer");
+  assert.equal(updatedScript.authenticate(token,{...config,adminEmails:[]}).role,"reader");
   assert.throws(()=>updatedScript.authenticate(token,{...config,authKey:randomBytes(32).toString("base64url")}),{reason:"sessionExpired"});
   updatedScript.logout(token,config);
   assert.throws(()=>boot().authenticate(token,config),{reason:"sessionExpired"});
@@ -163,9 +171,96 @@ test("per-account records are bounded and expired records are cleaned when a new
   const sessions=Array.from({length:9},()=>signIn());
   assert.equal(properties.size,8);
   assert.throws(()=>api.authenticate(sessions[0].token,config),{reason:"sessionExpired"});
-  assert.equal(api.authenticate(sessions[8].token,config).role,"writer");
+  assert.equal(api.authenticate(sessions[8].token,config).role,"reader");
   advance(7 * 24 * 60 * 60000);
   const next=signIn();
   assert.equal(properties.size,1);
-  assert.equal(api.authenticate(next.token,config).role,"writer");
+  assert.equal(api.authenticate(next.token,config).role,"reader");
+});
+
+test("invites require a matching verified email and bind membership to the Google subject",()=>{
+  const {api,signIn,properties,boot,resetCache}=fixture();
+  const admin = signIn({sub:"bootstrap",email:"admin@gmail.com"});
+  const invitee = signIn({sub:"invited-account",email:"person@other.example"});
+  const wrong = signIn({sub:"another-account",email:"other@gmail.com"});
+  const adminIdentity = api.identity(admin.token,config);
+  const inviteeIdentity = api.identity(invitee.token,config);
+  assert.throws(()=>api.invite(inviteeIdentity,"friend@gmail.com",config),{reason:"contributorRequired"});
+  assert.throws(()=>api.contributors(invitee.actor,config),{reason:"contributorRequired"});
+
+  const invite = api.invite(adminIdentity,"  PERSON@OTHER.EXAMPLE ",config);
+  assert.equal(invite.email,"person@other.example");
+  assert.match(invite.invitation,/^[\w-]{43}$/);
+  assert.equal(properties.has(invite.invitation),false);
+  assert.equal([...properties.values()].some(value=>value.includes(invite.invitation)),false);
+  assert.deepEqual(copy(api.contributors(admin.actor,config).invitations),[
+    {id:invite.id,email:invite.email,expiresAt:invite.expiresAt}
+  ]);
+  assert.throws(()=>api.accept(api.identity(wrong.token,config),invite.invitation,config),{reason:"inviteEmailMismatch"});
+  assert.equal(api.accept(inviteeIdentity,invite.invitation,config).actor.role,"writer");
+  assert.throws(()=>api.accept(inviteeIdentity,invite.invitation,config),{reason:"inviteUnavailable"});
+
+  resetCache();
+  assert.equal(boot().authenticate(invitee.token,config).role,"writer");
+  assert.equal(signIn({sub:"invited-account",email:"updated@gmail.com"}).actor.role,"writer");
+  assert.equal(signIn({sub:"unapproved-subject",email:invite.email}).actor.role,"reader");
+  const list = copy(api.contributors(api.authenticate(invitee.token,config),config));
+  assert.equal(list.contributors.find(member=>member.email===invite.email).role,"writer");
+  assert.equal(list.canRemove,false);
+  assert.deepEqual(list.invitations,[]);
+});
+
+test("approved contributors can sponsor an invite, and revocation immediately ends writer rights and outstanding invites",()=>{
+  const {api,signIn}=fixture();
+  const admin = signIn({sub:"bootstrap",email:"admin@gmail.com"});
+  const person = signIn({sub:"approved",email:"approved@gmail.com"});
+  const third = signIn({sub:"third-person",email:"third@gmail.com"});
+  const adminIdentity = api.identity(admin.token,config);
+  const sponsor = api.identity(person.token,config);
+  const invite = api.invite(adminIdentity,person.actor.email,config);
+  api.accept(sponsor,invite.invitation,config);
+  const pending = api.invite(sponsor,third.actor.email,config);
+  const member = api.contributors(admin.actor,config).contributors.find(entry=>entry.email===person.actor.email);
+  assert.throws(()=>api.remove(sponsor,member.id,config),{reason:"cookbookAdminRequired"});
+  assert.deepEqual(copy(api.remove(adminIdentity,member.id,config)),{removed:true});
+  assert.equal(api.authenticate(person.token,config).role,"reader");
+  assert.throws(()=>api.accept(api.identity(third.token,config),pending.invitation,config),{reason:"inviteUnavailable"});
+  assert.throws(()=>api.invite(sponsor,"no-longer-allowed@gmail.com",config),{reason:"contributorRequired"});
+
+  const revocable = api.invite(adminIdentity,third.actor.email,config);
+  api.remove(adminIdentity,revocable.id,config);
+  assert.throws(()=>api.accept(api.identity(third.token,config),revocable.invitation,config),{reason:"inviteUnavailable"});
+});
+
+test("expired invitations cannot be claimed, are pruned on the next change, and do not exhaust contributor capacity",()=>{
+  const {api,signIn,advance,properties}=fixture();
+  const admin = signIn({sub:"bootstrap",email:"admin@gmail.com"});
+  const actor = api.identity(admin.token,config);
+  const invites = Array.from({length:8},(_, index)=>api.invite(actor,`cook${index}@gmail.com`,config));
+  assert.throws(()=>api.invite(actor,"cook0@gmail.com",config),{reason:"inviteExists"});
+  assert.throws(()=>api.invite(actor,"additional@gmail.com",config),{reason:"inviteCapacity"});
+  assert.equal(invites[0].expiresAt,1780000000000 + 7 * 24 * 60 * 60000);
+
+  advance(7 * 24 * 60 * 60000);
+  const replacementAdmin = signIn({sub:"bootstrap",email:"admin@gmail.com"});
+  const recipient = signIn({sub:"recipient",email:"cook0@gmail.com"});
+  assert.throws(()=>api.accept(api.identity(recipient.token,config),invites[0].invitation,config),{reason:"inviteUnavailable"});
+  api.invite(api.identity(replacementAdmin.token,config),recipient.actor.email,config);
+  assert.equal([...properties.keys()].filter(key=>key.startsWith("cookbook-invite:")).length,1);
+});
+
+test("the total invitation limit still permits existing invitees to join",()=>{
+  const {api,signIn,properties}=fixture();
+  const admin = signIn({sub:"bootstrap",email:"admin@gmail.com"});
+  const recipient = signIn({sub:"recipient",email:"invited@gmail.com"});
+  const adminIdentity = api.identity(admin.token,config);
+  const invite = api.invite(adminIdentity,recipient.actor.email,config);
+  for (let index=0; index<47; index++) {
+    properties.set(`cookbook-invite:v1:existing-${index}`,JSON.stringify({
+      email:`other-${index}@gmail.com`, expiresAt:invite.expiresAt, sponsor:{sub:`other-sponsor-${index}`}
+    }));
+  }
+  assert.throws(()=>api.invite(adminIdentity,"too-many@gmail.com",config),{reason:"inviteCapacity"});
+  assert.equal(api.accept(api.identity(recipient.token,config),invite.invitation,config).actor.role,"writer");
+  assert.match(api.invite(adminIdentity,"room-now@gmail.com",config).invitation,/^[\w-]{43}$/);
 });
