@@ -12,7 +12,7 @@ function parseURL(value, {originOnly = false} = {}) {
   return url;
 }
 
-export async function checkDeployment(backendOrigin, frontendURL) {
+export async function checkDeployment(backendOrigin, frontendURL, {publicCookbook = false} = {}) {
   const backend = parseURL(backendOrigin, {originOnly:true});
   const frontend = parseURL(frontendURL);
   const request = (path, options) => fetch(new URL(path, backend), {
@@ -23,8 +23,29 @@ export async function checkDeployment(backendOrigin, frontendURL) {
   assert.equal(health.status, 200, "Backend health endpoint should return HTTP 200.");
   assert.equal((await health.json()).ok, true, "Backend health endpoint should identify a running cookbook server.");
 
-  const anonymous = await request("/api/cookbook");
-  assert.equal(anonymous.status, 401, "The cookbook must require a visitor session.");
+  const anonymous = await request("/api/cookbook", {headers:{Origin:frontend.origin}});
+  if (publicCookbook) {
+    assert.equal(anonymous.status, 200, "The shared cookbook must load without sign-in.");
+    assert.equal(anonymous.headers.get("access-control-allow-origin"), frontend.origin);
+    const {recipes} = await anonymous.json();
+    assert.ok(Array.isArray(recipes), "The guest response should include the recipe list.");
+    assert.ok(recipes.every(recipe => recipe.canModify === false && !Object.hasOwn(recipe, "author")), "Guest recipes must be read-only and omit author accounts.");
+    const storedPhoto = name => typeof name === "string" && /^[^/:\\]+\.(?:png|webp|jpe?g|gif|avif)$/i.test(name);
+    const withPhoto = recipes.find(recipe => recipe.image_paths?.some(storedPhoto));
+    if (withPhoto) {
+      const name = withPhoto.image_paths.find(storedPhoto);
+      const path = `/api/recipes/${encodeURIComponent(withPhoto.id)}/image?${new URLSearchParams({name})}`;
+      const photo = await request(path, {headers:{Origin:frontend.origin}});
+      assert.equal(photo.status, 200, "Recipe photos must load without sign-in.");
+      assert.match(photo.headers.get("content-type") || "", /^image\//);
+      await photo.arrayBuffer();
+    }
+  } else {
+    assert.equal(anonymous.status, 401, "The private cookbook must require a visitor session.");
+  }
+
+  const guestWrite = await request("/api/recipes", {method:"POST", headers:{Origin:frontend.origin}});
+  assert.equal(guestWrite.status, 401, "Adding a recipe must require a visitor session.");
 
   const preflight = await request("/api/cookbook", {method:"OPTIONS", headers:{
     Origin:frontend.origin, "Access-Control-Request-Method":"GET", "Access-Control-Request-Headers":"authorization"
@@ -59,14 +80,14 @@ export async function checkDeployment(backendOrigin, frontendURL) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [backendOrigin, frontendURL] = process.argv.slice(2);
-  if (!backendOrigin || !frontendURL || process.argv.length !== 4) {
-    console.error("Usage: node deploy/smoke-check.mjs <backend-origin> <frontend-url>");
+  const [backendOrigin, frontendURL, mode, ...extra] = process.argv.slice(2);
+  if (!backendOrigin || !frontendURL || (mode !== undefined && mode !== "--public") || extra.length) {
+    console.error("Usage: node deploy/smoke-check.mjs <backend-origin> <frontend-url> [--public]");
     process.exitCode = 1;
   } else {
     try {
-      await checkDeployment(backendOrigin, frontendURL);
-      console.log("Backend health, session enforcement, CORS and Google redirect verified. Complete a real sign-in to check Google consent and Drive.");
+      await checkDeployment(backendOrigin, frontendURL, {publicCookbook:mode === "--public"});
+      console.log("Backend health, cookbook access, write protection, CORS and Google redirect verified.");
     } catch (error) {
       console.error(`Cookbook smoke check failed. ${error.message}`);
       process.exitCode = 1;

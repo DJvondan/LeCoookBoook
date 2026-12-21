@@ -95,10 +95,10 @@ const CookbookSettings = (() => {
     }
     return clone(memory);
   }
-  function set(value) {
+  function set(value,{persist=true}={}) {
     const next = normalize(value);
     const key = cacheKey();
-    localStorage.setItem(key,JSON.stringify(next));
+    if(persist) localStorage.setItem(key,JSON.stringify(next));
     memory = next;
     memoryKey = key;
     return clone(next);

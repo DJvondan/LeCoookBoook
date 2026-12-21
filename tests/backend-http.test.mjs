@@ -67,3 +67,54 @@ test("only the configured Pages origin can use browser requests, and cookbook ro
   assert.equal(missingSession.status, 401);
   assert.equal((await missingSession.json()).reason, "sessionExpired");
 });
+
+test("the public cookbook accepts only selected guest reads and still checks supplied sessions", async t => {
+  const {authenticate} = createAuth({googleClientId:"client.apps.googleusercontent.com", googleClientSecret:"secret",
+    backendOrigin, frontendURL});
+  const reader = {role:"reader", sub:"reader-id", email:"reader@example.test"};
+  const auth = {authenticate:header => header === "Bearer reader-session" ? reader : authenticate(header)};
+  const recipes = [{id:"soup", title:"Soup", canModify:false}];
+  const settings = {categories:["Dinner"], originColors:{}};
+  const actors = [];
+  const catalog = {
+    list(actor) { actors.push(actor); return {recipes, settings}; },
+    getSettings(actor) { assert.equal(actor, null); return settings; },
+    recipeImage(actor, id, name) {
+      assert.equal(actor, null);
+      assert.equal(id, "soup");
+      assert.equal(name, "soup.png");
+      return {mimeType:"image/png", bytes:Buffer.from([1, 2, 3])};
+    }
+  };
+  const url = await listen(t, {auth, catalog, publicCookbook:true});
+  const headers = {Origin:frontendOrigin};
+  const cookbook = await fetch(`${url}/api/cookbook`, {headers});
+  assert.equal(cookbook.status, 200);
+  assert.equal(cookbook.headers.get("access-control-allow-origin"), frontendOrigin);
+  assert.deepEqual(await cookbook.json(), {recipes, settings});
+  const guestSettings = await fetch(`${url}/api/settings`, {headers});
+  assert.equal(guestSettings.status, 200);
+  assert.deepEqual(await guestSettings.json(), settings);
+  const photo = await fetch(`${url}/api/recipes/soup/image?name=soup.png`, {headers});
+  assert.equal(photo.status, 200);
+  assert.equal(photo.headers.get("content-type"), "image/png");
+  assert.deepEqual(await photo.bytes(), Uint8Array.of(1, 2, 3));
+  const signedIn = await fetch(`${url}/api/cookbook`, {headers:{...headers, Authorization:"Bearer reader-session"}});
+  assert.equal(signedIn.status, 200);
+  assert.deepEqual(actors, [null, reader]);
+
+  const badSession = await fetch(`${url}/api/cookbook`, {headers:{...headers, Authorization:"Bearer invalid"}});
+  assert.equal(badSession.status, 401);
+  assert.equal((await badSession.json()).reason, "sessionExpired");
+  const background = await fetch(`${url}/api/background?name=default.png`, {headers});
+  assert.equal(background.status, 401);
+  const mutations = [["POST", "recipes"], ["PUT", "recipes/soup"], ["DELETE", "recipes/soup"],
+    ["PATCH", "recipes/soup/rating"], ["PUT", "settings"]];
+  for (const [method, path] of mutations) {
+    const guest = await fetch(`${url}/api/${path}`, {method, headers});
+    assert.equal(guest.status, 401, `${method} ${path}`);
+    const signedIn = await fetch(`${url}/api/${path}`, {method, headers:{...headers, Authorization:"Bearer reader-session"}});
+    assert.equal(signedIn.status, 403, `${method} ${path}`);
+    assert.equal((await signedIn.json()).reason, "readerOnly");
+  }
+});

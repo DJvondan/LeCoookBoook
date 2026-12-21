@@ -79,7 +79,13 @@ After your next push, the site will be published at:
 
 - `https://<your-github-username>.github.io/<your-repo-name>/`
 
+## Public cookbook with Apps Script
+
+The [Apps Script deployment guide](docs/apps-script.md) connects the existing Drive folder to GitHub Pages. Anyone can browse the published recipes and compressed photos, use the shopping list, and cook step by step. Google sign-in is for contributions, which an administrator reviews before publication.
+
 ## Server-managed Google sign-in and Drive
+
+With `PUBLIC_COOKBOOK=true` on the server, the shared recipes and photos load for everyone when they open the site. Visitors can browse, cook, and build shopping lists right away. **Add Recipe** prompts for Google sign-in when needed, and only approved writers and admins can save to the shared cookbook. The source Drive folder stays private.
 
 Follow the [Google sign-in and Drive setup guide](docs/google-auth-drive.md) to configure the visitor and storage projects, deploy the backend, validate Drive operations, and test with Safari on an iPad. Set `googleAuthBackendUrl` in `config.js` only after staging succeeds. Until then, the current **Connect Drive** flow remains active.
 

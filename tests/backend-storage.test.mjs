@@ -9,7 +9,7 @@ const other = {role:'writer', sub:'other-123', email:'other@gmail.com'};
 const admin = {role:'admin', sub:'admin-123', email:'admin@gmail.com'};
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64');
 
-function fixture(auth = async () => 'service-token') {
+function fixture(auth = async () => 'service-token', catalogOptions) {
   const files = new Map();
   const requests = [];
   let serial = 0;
@@ -76,7 +76,7 @@ function fixture(auth = async () => 'service-token') {
   }
 
   const store = createDriveStore({rootFolderId:'cookbook-root', auth, fetchImpl:fakeFetch});
-  const catalog = createCatalog(store);
+  const catalog = createCatalog(store, catalogOptions);
   return {files, requests, folder, recipe, add, catalog, store, inject:handler => { inject = handler; }};
 }
 
@@ -106,6 +106,51 @@ test('ordinary readers can list nested and legacy recipes and load associated im
   await rejects(f.catalog.recipeImage(reader, 'soup', '../soup.png'), 404, 'assetNotFound');
   await rejects(f.catalog.list(null), 401, 'sessionRequired');
   assert.equal(f.requests.some(request => ['secret','outside-shortcut'].includes(request.id)), false);
+  assert.equal(f.requests.some(request => request.method !== 'GET'), false);
+});
+
+test('guests see existing recipes from legacy and categorized folders without private fields', async () => {
+  const f = fixture(undefined, {publicCookbook:true});
+  f.folder('recipes', 'cookbook-root');
+  f.folder('starter', 'recipes');
+  f.folder('soup', 'starter');
+  f.folder('legacy', 'recipes');
+  f.recipe('legacy-data', 'legacy', {id:'old', title:'Old family recipe', author:writer.email});
+  const soup = {
+    id:'soup', title:'Soup', schema_version:4, category:'Starter', origin:'France', cook_time:'25', servings:4,
+    advance_prep:true, advance_prep_note:'Soak overnight', rating:5, meat_type:'Vegetarian', pot_count:1, imageEmoji:'🍲',
+    spicy:false, human:true, canModify:true, author:writer.email, creatorSub:writer.sub, driveFileId:'soup-data',
+    ingredients:[{id:'tomato', name:'Tomato', quantity:'200 g', prep:'Chop', section:'Soup', tags:['tomatoes'], driveId:'ingredient-id'}],
+    steps:[{action:'Simmer the tomatoes', stage:'cook', section:'Soup', heat:'low', ingredient_ids:['tomato'],
+      duration_seconds:25, author:writer.email}],
+    image_paths:['soup.png', 'https://photos.example.test/soup.jpg', '../private.png', 'https://user:pass@photos.example.test/private.jpg']
+  };
+  f.recipe('soup-data', 'soup', soup);
+  f.recipe('settings', 'cookbook-root', {schema_version:1, categories:['Starter'], originColors:{France:'#123456'}, owner:writer.email}, 'cookbook-settings.json');
+  f.add('soup-image', 'soup', 'image/png', 'soup.png', png);
+  f.add('private-image', 'soup', 'image/png', 'private.png', png);
+
+  const view = await f.catalog.list(null);
+  assert.deepEqual(view, {
+    recipes:[{id:'old', title:'Old family recipe', ingredients:[], steps:[], image_paths:[], canModify:false}, {
+      id:'soup', title:'Soup', schema_version:4, category:'Starter', origin:'France', cook_time:'25', servings:4,
+      advance_prep:true, advance_prep_note:'Soak overnight', rating:5, meat_type:'Vegetarian', pot_count:1, imageEmoji:'🍲',
+      spicy:false, human:true, canModify:false,
+      ingredients:[{id:'tomato', name:'Tomato', quantity:'200 g', prep:'Chop', section:'Soup', tags:['tomatoes']}],
+      steps:[{action:'Simmer the tomatoes', stage:'cook', section:'Soup', heat:'low', ingredient_ids:['tomato'], duration_seconds:25}],
+      image_paths:['soup.png', 'https://photos.example.test/soup.jpg']
+    }],
+    settings:{schema_version:1, categories:['Starter'], originColors:{France:'#123456'}}
+  });
+  assert.deepEqual(await f.catalog.getSettings(null), view.settings);
+  assert.deepEqual(await f.catalog.list(reader), view);
+  const {recipes:contributorRecipes} = await f.catalog.list(writer);
+  assert.deepEqual(view.recipes.map(recipe => recipe.id), contributorRecipes.map(recipe => recipe.id));
+  assert.equal(contributorRecipes.find(recipe => recipe.id === 'soup').author, writer.email);
+  assert.deepEqual(await f.catalog.recipeImage(null, 'soup', 'soup.png'), {mimeType:'image/png', bytes:png});
+  await rejects(f.catalog.recipeImage(null, 'soup', 'private.png'), 404, 'assetNotFound');
+  await rejects(f.catalog.create(null, {id:'pie', title:'Pie'}), 401, 'sessionRequired');
+  await rejects(f.catalog.settings(null, view.settings, view.settings), 401, 'sessionRequired');
   assert.equal(f.requests.some(request => request.method !== 'GET'), false);
 });
 

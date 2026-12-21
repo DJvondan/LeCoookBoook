@@ -31,7 +31,7 @@ async function readJson(request, maxBytes=65536) {
   throw error(400, "invalidJson", "The request must contain a JSON object.");
 }
 
-export function createHandler({frontendOrigin, auth, catalog}) {
+export function createHandler({frontendOrigin, auth, catalog, publicCookbook = false}) {
   return async function handle(request, response) {
     const origin = request.headers.origin;
     const method = request.method;
@@ -65,8 +65,11 @@ export function createHandler({frontendOrigin, auth, catalog}) {
         return send(204);
       }
       if (!pathname.startsWith("/api/")) throw error(404, "notFound", "This cookbook endpoint does not exist.");
-      const actor = auth.authenticate(request.headers.authorization);
-      if (actor.role === "reader" && ["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+      const recipePath = /^\/api\/recipes\/([^/]+)(?:\/(rating|image))?$/.exec(pathname);
+      const guestRead = publicCookbook && method === "GET" && request.headers.authorization === undefined
+        && (pathname === "/api/cookbook" || pathname === "/api/settings" || recipePath?.[2] === "image");
+      const actor = guestRead ? null : auth.authenticate(request.headers.authorization);
+      if (actor?.role === "reader" && ["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
         throw error(403, "readerOnly", "This account has read-only cookbook access.");
       }
       if (method === "GET" && pathname === "/api/cookbook") return send(200, await catalog.list(actor));
@@ -77,10 +80,9 @@ export function createHandler({frontendOrigin, auth, catalog}) {
       }
       if (method === "POST" && pathname === "/api/recipes") return send(201, await catalog.create(actor, await readJson(request, MAX_RECIPE_BYTES)));
       if (method === "GET" && pathname === "/api/background") return image(await catalog.background(actor, searchParams.get("name")));
-      const match = /^\/api\/recipes\/([^/]+)(?:\/(rating|image))?$/.exec(pathname);
-      if (!match) throw error(404, "notFound", "This cookbook endpoint does not exist.");
-      const id = decodeURIComponent(match[1]);
-      const action = match[2];
+      if (!recipePath) throw error(404, "notFound", "This cookbook endpoint does not exist.");
+      const id = decodeURIComponent(recipePath[1]);
+      const action = recipePath[2];
       if (method === "GET" && action === "image") return image(await catalog.recipeImage(actor, id, searchParams.get("name")));
       if (method === "PATCH" && action === "rating") return send(200, await catalog.rate(actor, id, (await readJson(request)).rating));
       if (method === "PUT" && !action) return send(200, await catalog.update(actor, id, await readJson(request, MAX_RECIPE_BYTES)));
@@ -123,8 +125,9 @@ export function createCookbookServer(env=process.env) {
     adminSubjects:list("ADMIN_SUBJECTS"), writerSubjects:list("WRITER_SUBJECTS")});
   const storageToken = createStorageCredentials({clientId:driveClientId, clientSecret:required("DRIVE_CLIENT_SECRET"), refreshToken:required("DRIVE_REFRESH_TOKEN")});
   const store = createDriveStore({rootFolderId:required("DRIVE_FOLDER_ID"), auth:storageToken});
-  const catalog = createCatalog(store);
-  return createServer({requestTimeout:30000}, createHandler({frontendOrigin:frontend.origin, auth, catalog}));
+  const publicCookbook = env.PUBLIC_COOKBOOK === "true";
+  const catalog = createCatalog(store, {publicCookbook});
+  return createServer({requestTimeout:30000}, createHandler({frontendOrigin:frontend.origin, auth, catalog, publicCookbook}));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

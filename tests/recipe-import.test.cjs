@@ -241,6 +241,18 @@ test("the prompt requests an easily copied JSON code block without encoded wrapp
   assert.doesNotThrow(()=>api.parse(example));
 });
 
+test("the prompt limits ingredients and instructions to the supplied recipe",()=>{
+  const prompt=importer().api.getPrompt();
+  assert.match(prompt,/every ingredient explicitly named in the recipe's ingredient list or method/);
+  assert.match(prompt,/Never add, infer, substitute, or replace ingredients on your own/);
+  assert.match(prompt,/Salt, pepper, oil, water, garnishes, and sides are included only when the recipe explicitly calls for them as ingredients/);
+  assert.match(prompt,/Ignore suggested substitutions, variations, serving suggestions/);
+  assert.match(prompt,/Never copy example ingredients, amounts, or instructions/);
+  assert.match(prompt,/Keep the recipe's ingredients and instructions in their source order/);
+  assert.match(prompt,/Omit a stage label if it would require changing the source order/);
+  assert.match(prompt,/check every ingredient row, prep note, and step against the source/);
+});
+
 test("the prompt distinguishes solid mass from liquid volume and prioritizes source metric amounts",()=>{
   const prompt=importer().api.getPrompt();
   assert.match(prompt,/measured solids in g or kg.*liquids in mL or L/);

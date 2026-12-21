@@ -34,7 +34,7 @@ test("the Pages CLI includes local entry points and copies the production config
   assert.ok(assets.length > 10);
   for (const [, file] of assets) assert.ok(existsSync(join(output, file)), `missing ${file}`);
   assert.ok(existsSync(join(output, "vendor", "emoji-picker-element-data-1.9.0", "en.json")));
-  for (const file of ["backend", ".env", ".github", "docs", "tests"]) assert.equal(existsSync(join(output, file)), false);
+  for (const file of ["apps-script", "backend", ".env", ".github", "docs", "tests"]) assert.equal(existsSync(join(output, file)), false);
 });
 
 test("preview changes only the staged config and excludes extra files from asset directories", t => {
@@ -66,4 +66,21 @@ test("loopback is supported and invalid configuration and reused outputs are rej
   const invalid = join(folder, "invalid-privacy");
   assert.throws(() => stagePages({output:invalid, privacyPolicyURL:"javascript:alert(1)"}), /privacy policy URL.*HTTPS/);
   assert.equal(existsSync(invalid), false);
+});
+
+test("the Apps Script build exposes only the public contributor URL and excludes legacy Drive configuration", t => {
+  const folder = fixture(t);
+  const appsScriptURL = "https://script.google.com/macros/s/test-deployment/exec";
+  const output = stagePages({output:join(folder, "site"), appsScriptURL});
+  const settings = config(output);
+  assert.equal(settings.appsScriptUrl, appsScriptURL);
+  assert.equal(settings.appsScriptCatalogMode, "");
+  for (const field of ["googleAuthBackendUrl", "googleDriveFolderId", "googleOAuthClientId", "googleOAuthRedirectUri"]) {
+    assert.equal(settings[field], "");
+  }
+  assert.throws(() => stagePages({output:join(folder, "developer"), appsScriptURL:appsScriptURL.replace("/exec", "/dev")}), /ending in \/exec/);
+  assert.throws(() => stagePages({output:join(folder, "mixed"), appsScriptURL, backendOrigin:"https://api.example.com"}), /one cookbook service/);
+  const guestSite = stagePages({output:join(folder, "guest-site"), appsScriptURL, readOnly:true});
+  assert.equal(config(guestSite).appsScriptCatalogMode, "read-only");
+  assert.throws(() => stagePages({output:join(folder, "missing-script"), readOnly:true}), /Apps Script URL/);
 });

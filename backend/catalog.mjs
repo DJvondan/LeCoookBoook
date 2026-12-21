@@ -13,6 +13,9 @@ const textFields = ['origin', 'meat_type', 'imageEmoji', 'advance_prep_note'];
 const assetPattern = /^[^/:\\\x00-\x1f\x7f]+\.(?:png|webp|jpe?g|gif|avif)$/i;
 const digest = value => createHash('sha256').update(value).digest('hex');
 const object = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+const text = value => typeof value === 'string';
+const textList = value => Array.isArray(value) && value.every(text);
+const number = value => Number.isFinite(value) || (text(value) && value.trim() !== '' && Number.isFinite(Number(value)));
 const nameOrder = (a,b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
 const slug = value => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0,100) || 'recipe';
 
@@ -56,10 +59,43 @@ function responseRecipe(location, actor, matches = [location]) {
   return {ingredients:[], steps:[], ...recipe, canModify:mayModify(actor, matches)};
 }
 
+function displayFields(value, strings, numbers = [], flags = []) {
+  const fields = {};
+  for (const key of strings) if (text(value[key])) fields[key] = value[key];
+  for (const key of numbers) if (number(value[key])) fields[key] = value[key];
+  for (const key of flags) if (typeof value[key] === 'boolean') fields[key] = value[key];
+  return fields;
+}
+
+function listEntries(value) {
+  return Array.isArray(value) ? value.filter(object) : [];
+}
+
+function publicRecipe(recipe) {
+  const display = displayFields(recipe, ['id', 'title', 'category', 'cuisine', ...textFields],
+    ['schema_version', 'rating', 'cook_time', 'servings', 'pot_count'], ['advance_prep', 'spicy', 'human']);
+  const ingredients = listEntries(recipe.ingredients).map(ingredient => {
+    const row = displayFields(ingredient, ['id', 'name', 'prep', 'section']);
+    const tags = ingredient.tags ?? ingredient.ingredient?.tags;
+    if (text(ingredient.quantity) || number(ingredient.quantity)) row.quantity = ingredient.quantity;
+    if (text(tags) || textList(tags)) row.tags = tags;
+    return row;
+  });
+  const steps = listEntries(recipe.steps).map(step => {
+    const row = displayFields(step, ['action', 'stage', 'heat', 'section'], ['duration', 'duration_seconds']);
+    if (textList(step.ingredient_ids)) row.ingredient_ids = step.ingredient_ids;
+    return row;
+  });
+  const image_paths = Array.isArray(recipe.image_paths)
+    ? recipe.image_paths.filter(path => text(path) && (assetPattern.test(path) || externalPhotoURL(path))) : [];
+  return {...display, ingredients, steps, image_paths, canModify:false};
+}
+
+function publicSettings({schema_version, categories, originColors}) {
+  return {schema_version, categories, originColors};
+}
+
 function safeRecipeFields(input) {
-  const text = value => typeof value === 'string';
-  const number = value => Number.isFinite(value) || (text(value) && value.trim() !== '' && Number.isFinite(Number(value)));
-  const textList = value => Array.isArray(value) && value.every(text);
   function check(entry, fields, allowed, expected) {
     for (const field of fields) {
       if (entry[field] != null && !allowed(entry[field])) throw badRecipe(`${field} must be ${expected}.`);
@@ -125,6 +161,13 @@ function dataImage(path) {
   return {bytes, mimeType, name:`image-${digest(bytes).slice(0,32)}.${imageTypes[mimeType]}`};
 }
 
+function externalPhotoURL(path) {
+  try {
+    const url = new URL(path);
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url.href;
+  } catch { /* The path is not a supported absolute URL. */ }
+}
+
 function photosFor(recipe, existing) {
   if (recipe.image_paths === undefined) return {paths:[], uploads:[]};
   if (!Array.isArray(recipe.image_paths)) throw badRecipe('Recipe photos must be a list.');
@@ -138,10 +181,8 @@ function photosFor(recipe, existing) {
       return upload.name;
     }
     if (path === '' || (assetPattern.test(path) && oldPaths.includes(path))) return path;
-    try {
-      const url = new URL(path);
-      if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url.href;
-    } catch { /* Invalid addresses are rejected below. */ }
+    const url = externalPhotoURL(path);
+    if (url) return url;
     throw badRecipe('Upload a photo or provide an image URL that starts with https:// or http://.');
   });
   return {paths, uploads};
@@ -179,10 +220,19 @@ function mergeSettings(current, proposed, baseline) {
   return result;
 }
 
-export function createCatalog(store) {
+export function createCatalog(store, {publicCookbook = false} = {}) {
   const root = store.rootFolderId;
   let writing = Promise.resolve();
   let imageLocations = new Map();
+
+  function requireCatalogReader(actor) {
+    if (publicCookbook && actor === null) return;
+    requireActor(actor);
+  }
+
+  function usesPublicView(actor) {
+    return publicCookbook && (actor === null || actor.role === 'reader');
+  }
 
   function write(operation) {
     const result = writing.then(operation);
@@ -245,9 +295,10 @@ export function createCatalog(store) {
   }
 
   async function list(actor) {
-    requireActor(actor);
+    requireCatalogReader(actor);
     const {byId, rootFiles} = await scan();
     const {value:settings} = await snapshotSettings(rootFiles);
+    if (usesPublicView(actor)) return {recipes:[...byId.values()].map(([{recipe}]) => publicRecipe(recipe)), settings:publicSettings(settings)};
     const recipes = [...byId.values()].map(matches => responseRecipe(matches[0], actor, matches));
     return {recipes, settings};
   }
@@ -369,7 +420,7 @@ export function createCatalog(store) {
   }
 
   async function recipeImage(actor, id, name) {
-    requireActor(actor);
+    requireCatalogReader(actor);
     if (!assetPattern.test(name)) throw missingAsset();
     let location = imageLocations.get(id);
     if (location) {
@@ -401,8 +452,9 @@ export function createCatalog(store) {
   }
 
   async function getSettings(actor) {
-    requireActor(actor);
-    return (await snapshotSettings()).value;
+    requireCatalogReader(actor);
+    const {value} = await snapshotSettings();
+    return usesPublicView(actor) ? publicSettings(value) : value;
   }
 
   async function settings(actor, draft, baseline) {

@@ -9,6 +9,10 @@ on:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
+  # Refresh changes made directly in Drive and recover from a missed publish request.
+  schedule:
+    - cron: '23 4 * * *'
+
 # Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
 permissions:
   contents: read
@@ -24,7 +28,7 @@ concurrency:
 jobs:
   # Single deploy job since we're just deploying
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.COOKBOOK_APPS_SCRIPT_URL != '')
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -41,9 +45,36 @@ jobs:
       - name: Stamp app version
         run: node scripts/stamp-version.cjs
       - name: Stage browser files
-        run: node scripts/stage-pages.cjs _site
+        env:
+          COOKBOOK_APPS_SCRIPT_URL: ${{ vars.COOKBOOK_APPS_SCRIPT_URL }}
+          COOKBOOK_ENABLE_CONTRIBUTIONS: ${{ vars.COOKBOOK_ENABLE_CONTRIBUTIONS }}
+          COOKBOOK_PRIVACY_POLICY_URL: ${{ vars.COOKBOOK_PRIVACY_POLICY_URL }}
+        run: |
+          options=()
+          if [[ -n "$COOKBOOK_APPS_SCRIPT_URL" ]]; then
+            options+=(--apps-script-url "$COOKBOOK_APPS_SCRIPT_URL")
+            if [[ "$COOKBOOK_ENABLE_CONTRIBUTIONS" != 'true' ]]; then options+=(--read-only); fi
+          fi
+          if [[ -n "$COOKBOOK_PRIVACY_POLICY_URL" ]]; then options+=(--privacy-policy-url "$COOKBOOK_PRIVACY_POLICY_URL"); fi
+          node scripts/stage-pages.cjs _site "${options[@]}"
       - name: Setup Pages
+        id: pages
         uses: actions/configure-pages@v5
+      - name: Set up Python for recipe photos
+        if: vars.COOKBOOK_APPS_SCRIPT_URL != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install photo compression library
+        if: vars.COOKBOOK_APPS_SCRIPT_URL != ''
+        run: 'python3 -m pip install --only-binary=:all: Pillow==13.0.0'
+      - name: Export recipes and photos
+        if: vars.COOKBOOK_APPS_SCRIPT_URL != ''
+        env:
+          COOKBOOK_APPS_SCRIPT_URL: ${{ vars.COOKBOOK_APPS_SCRIPT_URL }}
+          COOKBOOK_EXPORT_KEY: ${{ secrets.COOKBOOK_EXPORT_KEY }}
+          COOKBOOK_PAGES_URL: ${{ steps.pages.outputs.base_url }}
+        run: node scripts/publish-cookbook.mjs _site
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

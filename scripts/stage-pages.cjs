@@ -27,8 +27,10 @@ function updateConfig(source, field, value) {
   return source.replace(property, (_, prefix) => prefix + JSON.stringify(value));
 }
 
-function stagePages({root = projectRoot, output, backendOrigin, privacyPolicyURL} = {}) {
+function stagePages({root = projectRoot, output, backendOrigin, appsScriptURL, readOnly = false, privacyPolicyURL} = {}) {
   if (typeof output !== "string" || !output.trim()) throw new Error("Specify a new Pages output directory.");
+  if (backendOrigin !== undefined && appsScriptURL !== undefined) throw new Error("Choose one cookbook service for this build.");
+  if (readOnly && appsScriptURL === undefined) throw new Error("Choose an Apps Script URL for a read-only cookbook build.");
   const target = resolve(output);
   const source = realpathSync(root);
   const files = publicFiles.map(file => {
@@ -45,6 +47,17 @@ function stagePages({root = projectRoot, output, backendOrigin, privacyPolicyURL
     }
     config = updateConfig(config, "googleAuthBackendUrl", url.origin);
   }
+  if (appsScriptURL !== undefined) {
+    const url = parsePublicURL(appsScriptURL, "The Apps Script URL");
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url.href)) {
+      throw new Error("Use the public Apps Script web app URL ending in /exec.");
+    }
+    config = updateConfig(config, "appsScriptUrl", url.href);
+    config = updateConfig(config, "appsScriptCatalogMode", readOnly ? "read-only" : "");
+    for (const field of ["googleAuthBackendUrl", "googleDriveFolderId", "googleOAuthClientId", "googleOAuthRedirectUri"]) {
+      config = updateConfig(config, field, "");
+    }
+  }
   if (privacyPolicyURL !== undefined) {
     const url = parsePublicURL(privacyPolicyURL, "The privacy policy URL");
     if (url.protocol !== "https:") throw new Error("The privacy policy URL must use HTTPS.");
@@ -55,7 +68,7 @@ function stagePages({root = projectRoot, output, backendOrigin, privacyPolicyURL
   for (const {path, file} of files) {
     const destination = join(target, file);
     mkdirSync(dirname(destination), {recursive:true});
-    if (file === "config.js" && (backendOrigin !== undefined || privacyPolicyURL !== undefined)) {
+    if (file === "config.js" && (backendOrigin !== undefined || appsScriptURL !== undefined || privacyPolicyURL !== undefined)) {
       writeFileSync(destination, config, "utf8");
     } else copyFileSync(path, destination);
   }
@@ -65,13 +78,15 @@ function stagePages({root = projectRoot, output, backendOrigin, privacyPolicyURL
 if (require.main === module) {
   try {
     const {values, positionals} = parseArgs({allowPositionals:true, options:{
-      "backend-origin":{type:"string"}, "privacy-policy-url":{type:"string"}, help:{type:"boolean"}
+      "backend-origin":{type:"string"}, "apps-script-url":{type:"string"}, "read-only":{type:"boolean"},
+      "privacy-policy-url":{type:"string"}, help:{type:"boolean"}
     }});
     if (values.help) {
-      console.log("Usage: node scripts/stage-pages.cjs <new-output-directory> [--backend-origin <origin>] [--privacy-policy-url <url>]");
+      console.log("Usage: node scripts/stage-pages.cjs <new-output-directory> [--backend-origin <origin> | --apps-script-url <url> [--read-only]] [--privacy-policy-url <url>]");
     } else {
       if (positionals.length !== 1) throw new Error("Specify one new Pages output directory. Use --help for usage.");
-      const output = stagePages({output:positionals[0], backendOrigin:values["backend-origin"], privacyPolicyURL:values["privacy-policy-url"]});
+      const output = stagePages({output:positionals[0], backendOrigin:values["backend-origin"],
+        appsScriptURL:values["apps-script-url"], readOnly:values["read-only"], privacyPolicyURL:values["privacy-policy-url"]});
       console.log(`Staged Pages files in ${output}`);
     }
   } catch (error) {
